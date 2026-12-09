@@ -6,7 +6,7 @@ Local-Paper-Search 是一个本地文献检索项目，目标是帮助用户从�
 
 后端提供目录绑定与同步、逐项导入、SQLite 文献库、历史版本及分页预览、元数据编辑、回收与恢复、检索、统计及 RSS 推荐。启动后的交互式接口文档位于 `http://127.0.0.1:8000/docs`。
 
-实测结果和复现命令见 [第一阶段导入验收](docs/stage-1-import.md) 和 [第二阶段版本管理验收](docs/stage-2-versions.md)。
+实测结果和复现命令见 [最终回归与交付验收](docs/stage-6-acceptance.md)、[第一阶段导入验收](docs/stage-1-import.md) 和 [第二阶段版本管理验收](docs/stage-2-versions.md)。
 
 ## 启动后端
 
@@ -24,6 +24,28 @@ $libraryPython = '.\.venv\Scripts\python.exe'
 - 导入 DOC、DOCX、PPT 或 PPTX 时需要 [LibreOffice](https://www.libreoffice.org/download/)。转换器可通过 `PATH`、Windows 默认安装目录或环境变量 `PAPER_SEARCH_SOFFICE` 指定。该变量接受 `soffice.com` 或 `soffice` 的完整路径。
 - 启用扫描 PDF 的中英文 OCR 时，执行 `& $libraryPython -m pip install -r backend/requirements-ocr.txt` 后重启服务。
 - 启用 RSS 推荐时，将 `PAPER_SEARCH_RSS_FEEDS` 设为 UTF-8 订阅配置 JSON 的路径，再启动服务。[RSS 配置及第三阶段验收](docs/stage-3-rss.md)
+
+## 启动前端
+
+先启动上面的 FastAPI 服务。另开 PowerShell 终端，在仓库根目录运行。推荐使用 Node.js 22。
+
+```powershell
+Set-Location frontend
+npm.cmd ci
+npm.cmd run dev
+```
+
+打开 [本地文献库](http://127.0.0.1:5173)。搜索入口为 `/search`，文献管理和回收站分别为 `/library` 和 `/trash`，统计和 RSS 推荐分别为 `/stats` 和 `/recommendations`。Vite 默认将 `/api/v1` 转发到 `http://127.0.0.1:8000`。使用其他后端端口时，在启动 Vite 前设置 `PAPER_SEARCH_BACKEND`。
+
+在 `frontend` 目录运行以下命令验证测试、构建和本地生产预览。Vite 会将构建结果输出到 `frontend/dist`。
+
+```powershell
+npm.cmd test
+npm.cmd run build
+npm.cmd run preview
+```
+
+部署时将 `/api/v1` 转发给 FastAPI，将其余应用路径回退到 `index.html`，以支持直接访问文献详情及刷新页面。
 
 ## 最小导入示例
 
