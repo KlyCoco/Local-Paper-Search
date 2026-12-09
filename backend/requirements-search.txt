@@ -1,0 +1,5 @@
+fastapi>=0.115,<1
+jieba==0.42.1
+# Jieba loads its bundled dictionary via pkg_resources.
+setuptools<81
+uvicorn>=0.30,<1
