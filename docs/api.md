@@ -6,52 +6,69 @@
 
 - 所有路径相对于 `/api/v1`。字段使用 snake_case，JSON 和文本使用 UTF-8。
 - 文献使用稳定的正整数 `paper_id`。作者和关键词始终为字符串数组；未知年份、页码和原文链接用 `null`。
-- 列表从 `page=1` 开始，`page_size` 默认 20，上限 100。分页响应包含 `items`、`total`、`page`、`page_size`；`total` 是分页前的记录数。
-- 参数错误返回 422，文献或原件不存在返回 404。JSON 错误格式统一为 `{"error":{"code":"paper_not_found","message":"文献不存在"}}`。界面可直接显示 message。
+- 分页列表从 `page=1` 开始，`page_size` 默认 20，上限 100。分页响应包含 `items`、`total`、`page`、`page_size`；`total` 是分页前的记录数。
+- 参数错误返回 422，文献或版本不存在返回 404，源文件状态冲突返回 409。JSON 错误格式统一为 `{"error":{"code":"paper_not_found","message":"文献不存在"}}`。界面可直接显示 message。
 
-## 文献导入与管理
+## 受管理文件夹与导入
+
+本地用户在应用内通过本机文件夹选择器绑定资料目录。后端保存目录绑定，前端通过目录编号和相对路径选择原件。后端只操作已绑定目录内经解析的真实文件；版本快照和预览单独保存在应用数据目录，避免被当成新资料反复导入。
 
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
-| POST /papers/import | multipart/form-data，多选文件重复使用字段 `files` | 200，导入批次结果，见下例 |
-| GET /papers | page、page_size | 200，分页的文献记录 |
-| GET /papers/{paper_id} | 路径编号 | 200，一条文献记录 |
-| PATCH /papers/{paper_id} | JSON，支持 title、authors、year、keywords、abstract；仅传要修改的字段 | 200，更新后的完整记录 |
-| GET /papers/{paper_id}/file | 路径编号 | 200，原文件二进制和文件名；无原件返回 404 |
+| POST /folders/select | 打开本机文件夹选择器 | 200，返回 folder_id、display_path；用户取消返回 204 |
+| GET /folders/{folder_id}/files | 已绑定的目录编号 | 200，返回 items，每项含 relative_path |
+| POST /papers/import | JSON，见下例；结构化 CSV、TXT 也可用 multipart 的 files 字段批量上传 | 200，返回逐项结果 |
+| POST /folders/{folder_id}/sync | 应用启动或用户点“刷新”时调用 | 200，返回新版本数 versioned 和移入平台回收站的文献数 trashed；目录不可访问返回 503，保留上一次状态 |
+
+**选择受管理原件**
+
+```json
+{"folder_id":1,"relative_paths":["课程/信息检索课件.pdf"]}
+```
+
+- 同一目录绑定、同一规范化路径对应同一篇文件型文献。首次入库为 V1；与当前版内容一致时跳过，内容变化后再次导入或同步时追加版本。不同路径的同名文件各自建档。每版保存原件快照、提取文本和定位信息；新版本解析成功后一起切换当前版本与索引，失败时仍可使用旧版。
+- CSV 一行一条文献，表头为 `title,authors,year,keywords,abstract`，title 必填，authors 和 keywords 单元格内用半角分号分隔。TXT 模板每行写 `字段名=值`，记录间留空行；普通 TXT 按文件型文献处理。批量记录保存来源和从 1 起算的记录号，同一批内容再次导入时跳过已有记录。批量文件是导入载体，行记录的编辑、删除和恢复在库内进行。浏览器直接上传仅用于这种结构化导入。
+- 文本 PDF 按原页提取，扫描 PDF 的图像页经 OCR 后可检索。PPT/PPTX 按幻灯片提取，旧版 PPT 先转换；DOC/DOCX 生成固定分页预览，普通 TXT、MD 按预览分页。索引和预览共用该版本的页序。缺少转换器、OCR 失败等情况在逐项结果中显示具体原因。
+- 每项 status 为 imported、versioned、skipped 或 failed；批次返回四个同名计数。row 为批量记录号，普通文件为 null。个别文件失败时保留其余成功项。
+
+```json
+{
+  "imported": 0, "versioned": 1, "skipped": 0, "failed": 0,
+  "items": [
+    {"source_name":"信息检索课件.pdf","row":null,"status":"versioned","paper_id":17,"version":2,"message":"已保存 V2"}
+  ]
+}
+```
+
+## 文献、历史版本与回收站
+
+| 方法与路径 | 请求或行为 | 成功响应 |
+| --- | --- | --- |
+| GET /papers | page、page_size | 200，分页列出有效文献，每篇只显示当前版 |
+| GET /papers/{paper_id} | 详情；source_path 供用户核对删除目标 | 200，当前记录，见下例 |
+| PATCH /papers/{paper_id} | JSON，可修改 title、authors、year、keywords、abstract | 200，更新后的文献记录；同步刷新搜索和统计 |
+| GET /papers/{paper_id}/file | 获取当前版原件 | 200，二进制和文件名；批量行记录无独立原件时返回 404 |
+| GET /papers/{paper_id}/versions | 查看历史，最新在前 | 200，items 含 version、created_at、is_current、file_url |
+| GET /papers/{paper_id}/versions/{version}/file | 读取指定版本的快照 | 200，下载该版本原件 |
+| GET /papers/{paper_id}/versions/{version}/preview | 查询参数 page，从 1 起算 | 200，指定页或幻灯片的预览；越界返回 422 |
+| DELETE /papers/{paper_id} | 界面先显示源路径并确认；后端按已绑定身份定位 | 204，移入回收站；重复删除已回收的同一编号也返回 204 |
+| GET /trash | page、page_size | 200，分页返回已回收记录，含 paper_id、title、deleted_at、version_count |
+| POST /trash/{paper_id}/restore | 恢复整篇及历史版本 | 200，恢复后的当前记录；原路径被其他文件占用返回 409 |
 
 **文献记录示例**
 
 ```json
 {
-  "paper_id": 17,
-  "title": "信息检索课件",
-  "authors": ["陈老师"],
-  "year": 2025,
-  "keywords": ["信息检索", "倒排索引"],
-  "abstract": "介绍如何根据词查找文献。",
-  "source_name": "信息检索课件.pdf",
-  "text_status": "ready",
-  "file_url": "/api/v1/papers/17/file"
+  "paper_id": 17, "title": "信息检索课件", "authors": ["陈老师"], "year": 2025,
+  "keywords": ["信息检索", "倒排索引"], "abstract": "介绍如何根据词查找文献。",
+  "source_name": "信息检索课件.pdf", "source_path": "示例资料/课程/信息检索课件.pdf",
+  "version": 2, "version_count": 2, "text_status": "ready", "file_url": "/api/v1/papers/17/file"
 }
 ```
 
-- CSV 一行一条记录，表头为 `title,authors,year,keywords,abstract`；title 必填，authors 和 keywords 单元格内用半角分号分隔。CSV 条目的 file_url 为 null。
-- TXT 约定支持同名字段模板，每行写作 `字段名=值`，一个空行分隔记录；没有模板字段的 TXT 和普通 MD 按一文件一篇导入。
-- 文本 PDF 按页、PPTX 按幻灯片保存正文；页码从 1 开始。DOCX、TXT 和 MD 使用段落，页码为 null。内部统一为 `{"text":"按词反查文献","page":8}` 这样的正文片段。
-- 旧版 DOC、PPT 和无可提取文字的扫描件保存原件及元数据，text_status 为 `metadata_only`；可用标题和关键词检索。提取到正文时为 `ready`。
-- 重复上传相同内容时跳过，返回已有编号。浏览器上传不依赖原始绝对路径；同名但内容不同的原件作为新文件导入。编辑元数据后，下一次搜索和统计应反映更新。
-- 批量导入逐条报告；个别文件或行失败时保留其他成功项。row 是 CSV 数据行或 TXT 模板记录的序号，从 1 开始，普通文档为 null。每项 status 为 imported、skipped 或 failed，失败时 paper_id 为 null，message 说明原因。
-
-```json
-{
-  "imported": 1,
-  "skipped": 0,
-  "failed": 0,
-  "items": [
-    {"source_name":"信息检索课件.pdf","row":null,"status":"imported","paper_id":17,"message":"已导入"}
-  ]
-}
-```
+- 平台删除文件型文献时，把当前源文件送入 Windows 回收站，文献记录和全部版本一起进入平台回收站。源文件移除失败时报告失败并保留有效记录；文件在确认后已被其他内容替换时返回 409，请用户刷新。批量行记录仅回收选中的一条，保留 CSV 或模板 TXT 及其他记录。
+- 用户在资源管理器删除受管原件后，启动或刷新时由后端确认文件确实缺失，再整篇回收。目录掉线、无权限或扫描失败时保留记录。回收后从列表、搜索、统计、关联图和推荐引用中移除；历史版不会自动成为最新版。
+- 平台恢复时，从保存的最新快照还原缺失的源文件，并恢复全部可查看版本和当前索引。原路径已有相同内容时直接重新关联，有其他内容时提示冲突。结构化行记录只恢复库内数据。
 
 ## 搜索与结果导出
 
@@ -65,7 +82,7 @@
 | year_from、year_to | 含两端的年份范围，可单独传入；下限大于上限返回 422 |
 | page、page_size | 分页参数 |
 
-文本检索和结构化筛选同时生效。按相关性降序，同分按 paper_id 升序。每篇文献只返回一次，snippet 和 page 指向最佳命中片段；只命中元数据时 page 为 null。无匹配返回 200 和空列表。
+文本检索和结构化筛选同时生效。按相关性降序，同分按 paper_id 升序。默认只检索有效文献的当前版本，每篇返回一次。snippet 是最佳命中原句，matched_terms 供界面高亮。location.kind 可为 pdf_page（原页）、slide（第几张）、preview_page（固定预览页）或 record（批量记录号）；number 从 1 开始。page 保留页或幻灯片序号，批量记录为 null。仅命中元数据且无正文或记录位置时，location 和 page 均为 null。按命中的 version 打开预览，可避免文档更新后跳错页。无匹配返回 200 和空列表。
 
 **请求示例**　`GET /api/v1/search?q=按词反查文章&mode=fuzzy&year_from=2024`
 
@@ -80,7 +97,10 @@
       "score": 2.8,
       "matched_terms": ["倒排索引"],
       "snippet": "倒排索引可以根据一个词找到包含它的文献。",
-      "page": 8
+      "version": 2,
+      "page": 8,
+      "location": {"kind":"pdf_page","number":8},
+      "preview_url": "/api/v1/papers/17/versions/2/preview?page=8"
     }
   ],
   "total": 1,
@@ -89,7 +109,7 @@
 }
 ```
 
-`GET /search/export` 接受相同的检索和筛选条件，导出全部匹配记录。返回 UTF-8 CSV 和下载文件名，列为 paper_id、title、authors、year、keywords、score。
+`GET /search/export` 接受相同的检索和筛选条件，导出全部匹配记录。返回 UTF-8 CSV 和下载文件名，列为 paper_id、title、authors、year、keywords、abstract、score。abstract 为保存的文献摘要，缺失时 CSV 单元格留空。只导出当前版；snippet 属于本次搜索结果。
 
 ## 关联图与统计
 
@@ -115,6 +135,21 @@
   "yearly": [{"year":2025,"count":1}]
 }
 ```
+
+## 检索性能对比
+
+`POST /benchmarks/search` 在独立的至少 10,000 条模拟记录上运行同一组精确查询。顺序扫描逐篇检查，倒排检索按词查编号。二者使用相同分词与筛选条件，校验完整编号集合一致后计算加速比。统计页展示一张表，索引构建耗时单列。下例仅说明响应格式。
+
+```json
+{
+  "document_count": 10000, "index_build_ms": 180.0,
+  "items": [
+    {"query":"队列","matches":42,"same_ids":true,"scan_ms":8.0,"index_ms":0.5,"speedup":16.0}
+  ]
+}
+```
+
+时间单位为毫秒；speedup 等于 scan_ms 除以 index_ms。集合不一致或索引查询计时为零时，speedup 返回 null。测试数据与个人库隔离。
 
 ## 领域动态
 
