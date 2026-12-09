@@ -12,8 +12,45 @@
           <p class="library-context">文献详情 <span>／</span> #{{ paper.paper_id }}</p>
           <h1>{{ paper.title }}</h1>
         </div>
-        <a v-if="resolveLibraryLink(paper.file_url)" class="ps-btn" :href="resolveLibraryLink(paper.file_url)">下载当前原件</a>
+        <div class="library-actions">
+          <a v-if="resolveLibraryLink(paper.file_url)" class="ps-btn" :href="resolveLibraryLink(paper.file_url)">下载当前原件</a>
+          <button class="ps-btn" :disabled="saving" @click="startEdit">编辑元数据</button>
+          <button class="ps-btn library-danger" :disabled="saving" @click="confirmDialog.showModal()">移入回收站</button>
+        </div>
       </header>
+      <p v-if="saveNotice" role="status">{{ saveNotice }}</p>
+
+      <form v-if="draft" class="ps-card library-panel library-operation" @submit.prevent="saveMetadata">
+        <h2>编辑元数据</h2>
+        <label class="library-field">标题<input v-model="draft.title" required :disabled="saving"></label>
+        <div class="library-fields">
+          <label class="library-field">作者（每行一位）<textarea v-model="draft.authors" rows="3" :disabled="saving"></textarea></label>
+          <label class="library-field">关键词（每行一个）<textarea v-model="draft.keywords" rows="3" :disabled="saving"></textarea></label>
+        </div>
+        <label class="library-field library-year">年份<input v-model="draft.year" type="number" min="1" max="9999" step="1" :disabled="saving"></label>
+        <label class="library-field">摘要<textarea v-model="draft.abstract" rows="5" :disabled="saving"></textarea></label>
+        <p v-if="saveError" class="ps-alert ps-alert--danger" role="alert">{{ saveError }}</p>
+        <div class="library-actions">
+          <button class="ps-btn ps-btn--primary" :disabled="saving">保存元数据</button>
+          <button type="button" class="ps-btn" :disabled="saving" @click="draft = null">取消编辑</button>
+        </div>
+      </form>
+
+      <dialog ref="confirmDialog" class="library-confirm" aria-labelledby="delete-heading" @cancel="blockCancel" @close="deleteError = ''">
+        <div class="library-operation">
+          <h2 id="delete-heading">移入回收站</h2>
+          <p>《{{ paper.title }}》 · 当前版本 V{{ paper.version }}</p>
+          <div class="library-path"><strong>源路径</strong><br>{{ paper.source_path || '无独立源路径（结构化记录）' }}</div>
+          <p class="library-muted">{{ paper.file_url ? '原件将移入 Windows 回收站，文献及历史版本将移入平台回收站。' : '仅回收这条文献记录，批量源文件保留。' }}</p>
+          <p v-if="deleteError" class="ps-alert ps-alert--danger" role="alert">{{ deleteError }}</p>
+          <div class="library-actions">
+            <button class="ps-btn" autofocus :disabled="deleting" @click="confirmDialog.close()">取消</button>
+            <button class="ps-btn library-danger-fill" :disabled="deleting" @click="moveToTrash">
+              {{ deleting ? '正在移入…' : '确认移入回收站' }}
+            </button>
+          </div>
+        </div>
+      </dialog>
 
       <section v-if="hit" class="ps-card library-panel library-preview" aria-labelledby="preview-heading">
         <header class="library-section-head">
@@ -52,7 +89,7 @@
               <div>
                 <strong>V{{ entry.version }}</strong>
                 <span v-if="entry.is_current" class="ps-badge ps-badge--primary">当前版</span>
-                <time :datetime="entry.created_at">{{ formatDate(entry.created_at) }}</time>
+                <time :datetime="entry.created_at">{{ formatLibraryDate(entry.created_at) }}</time>
               </div>
               <a v-if="resolveLibraryLink(entry.file_url)" :href="resolveLibraryLink(entry.file_url)" class="ps-btn"
                  :aria-label="`下载 V${entry.version} 原件`">下载原件</a>
@@ -60,7 +97,7 @@
           </ol>
         </section>
       </div>
-      <RelatedPapers :paper-id="paperId" @select-paper="openRelated" />
+      <RelatedPapers :key="relatedRevision" :paper-id="paperId" @select-paper="openRelated" />
     </template>
   </div>
 </template>
@@ -69,8 +106,9 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import RelatedPapers from '../components/RelatedPapers.vue';
-import { getPaper, getVersions, resolveLibraryLink } from '../api/library.js';
+import { deletePaper, getPaper, getVersions, resolveLibraryLink, updatePaper } from '../api/library.js';
 import { formatLocationLabel } from '../utils/location.js';
+import { formatLibraryDate } from '../utils/library-date.js';
 
 const props = defineProps({ paperId: { type: String, required: true } });
 const route = useRoute();
@@ -81,7 +119,14 @@ const loading = ref(false);
 const error = ref('');
 const reload = ref(0);
 const previewError = ref(false);
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+const draft = ref(null);
+const saving = ref(false);
+const saveNotice = ref('');
+const saveError = ref('');
+const relatedRevision = ref(0);
+const confirmDialog = ref(null);
+const deleting = ref(false);
+const deleteError = ref('');
 
 const hit = computed(() => {
   const raw = route.query.preview;
@@ -100,6 +145,9 @@ watch([() => props.paperId, reload], async ([paperId], _, onCleanup) => {
   loading.value = true;
   error.value = '';
   paper.value = null;
+  draft.value = null;
+  saveError.value = '';
+  saveNotice.value = '';
   try {
     const options = { signal: controller.signal };
     const [record, history] = await Promise.all([getPaper(paperId, options), getVersions(paperId, options)]);
@@ -113,9 +161,67 @@ watch([() => props.paperId, reload], async ([paperId], _, onCleanup) => {
   }
 }, { immediate: true });
 
-function formatDate(value) {
-  const date = new Date(value);
-  return value && !Number.isNaN(date.getTime()) ? dateFormat.format(date) : '日期未知';
+function startEdit() {
+  const record = paper.value;
+  saveNotice.value = '';
+  saveError.value = '';
+  draft.value = {
+    title: record.title, authors: record.authors.join('\n'), keywords: record.keywords.join('\n'),
+    year: record.year ?? '', abstract: record.abstract ?? ''
+  };
+}
+
+async function saveMetadata() {
+  if (saving.value || deleting.value) return;
+  const paperId = props.paperId;
+  const { title, authors, keywords, year, abstract } = draft.value;
+  const lines = (value) => value.split('\n').map((part) => part.trim()).filter(Boolean);
+  const edited = {
+    title: title.trim(), authors: lines(authors), keywords: lines(keywords),
+    year: year === '' ? null : Number(year), abstract
+  };
+  const patch = Object.fromEntries(Object.entries(edited).filter(
+    ([field, value]) => JSON.stringify(value) !== JSON.stringify(paper.value[field])
+  ));
+  if (!Object.keys(patch).length) {
+    draft.value = null;
+    return;
+  }
+  saving.value = true;
+  saveError.value = '';
+  try {
+    const saved = await updatePaper(paperId, patch);
+    if (props.paperId !== paperId || !paper.value) return;
+    paper.value = saved;
+    draft.value = null;
+    saveNotice.value = '元数据已保存。';
+    relatedRevision.value++;
+  } catch (failure) {
+    if (props.paperId === paperId) saveError.value = failure.message;
+  } finally {
+    saving.value = false;
+  }
+}
+
+function blockCancel(event) {
+  if (deleting.value) event.preventDefault();
+}
+
+async function moveToTrash() {
+  if (deleting.value || saving.value) return;
+  const paperId = props.paperId;
+  deleting.value = true;
+  deleteError.value = '';
+  try {
+    await deletePaper(paperId, paper.value.version);
+    if (props.paperId !== paperId || route.name !== 'paper') return;
+    confirmDialog.value?.close();
+    await router.push({ name: 'trash' });
+  } catch (failure) {
+    if (props.paperId === paperId) deleteError.value = failure.message;
+  } finally {
+    deleting.value = false;
+  }
 }
 
 function openRelated(record) {

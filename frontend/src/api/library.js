@@ -13,6 +13,42 @@ export function getStats(options) {
   return requestJson('/stats', options);
 }
 
+export function selectFolder() {
+  return requestJson('/folders/select', { method: 'POST' });
+}
+
+export function listFolderFiles(folderId) {
+  return requestJson(`/folders/${folderId}/files`);
+}
+
+export function importFiles(folderId, paths) {
+  return requestJson('/papers/import', {
+    method: 'POST', body: { folder_id: folderId, relative_paths: paths }
+  });
+}
+
+export function syncFolder(folderId) {
+  return requestJson(`/folders/${folderId}/sync`, { method: 'POST' });
+}
+
+export function updatePaper(paperId, patch) {
+  return requestJson(`/papers/${encodeURIComponent(paperId)}`, { method: 'PATCH', body: patch });
+}
+
+export function deletePaper(paperId, version) {
+  return requestJson(`/papers/${encodeURIComponent(paperId)}`, {
+    method: 'DELETE', query: { expected_version: version }
+  });
+}
+
+export function listTrash(page, options) {
+  return requestJson('/trash', { ...options, query: { page } });
+}
+
+export function restorePaper(paperId) {
+  return requestJson(`/trash/${paperId}/restore`, { method: 'POST' });
+}
+
 export function resolveLibraryLink(path) {
   if (typeof path !== 'string' || !path.startsWith('/api/v1/')) return null;
   return resolveApiUrl(path.slice('/api/v1'.length));
