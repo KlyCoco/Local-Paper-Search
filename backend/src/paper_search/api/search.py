@@ -4,7 +4,9 @@ from collections.abc import Callable
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
 
+from ..services.export import export_csv
 from ..services.index import SearchIndex
 from ..services.search import SearchFilters, SearchQuery, search
 from .errors import SearchRoute
@@ -29,5 +31,13 @@ def create_search_router(read_index: Callable[[], SearchIndex]) -> APIRouter:
     @router.get("/search")
     def search_papers(query: Annotated[SearchQuery, Depends(search_query)]):
         return search(read_index(), query)
+
+    @router.get("/search/export", response_class=Response)
+    def export_papers(query: Annotated[SearchQuery, Depends(search_query)]):
+        return Response(
+            export_csv(read_index(), query),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="search-results.csv"'},
+        )
 
     return router
