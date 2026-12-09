@@ -1,0 +1,365 @@
+<template>
+  <section class="ps-scope ps-card ps-benchmark" aria-label="万条检索性能对比实验">
+    <header class="ps-benchmark__header">
+      <div>
+        <h2 class="ps-benchmark__title">顺序扫描 vs 倒排索引 性能对比实验</h2>
+        <p class="ps-benchmark__subtitle">
+          在独立的万条模拟数据集上运行相同精确查询与筛选，逐条校验完整编号集合一致性；不影响个人文献库。
+        </p>
+      </div>
+
+      <button
+        type="button"
+        class="ps-btn ps-btn--primary"
+        :disabled="running"
+        data-test="benchmark-run-btn"
+        @click="handleRun"
+      >
+        {{ running ? '实验运行中...' : report ? '重新运行实验' : '运行万条性能对比' }}
+      </button>
+    </header>
+
+    <div
+      v-if="errorState"
+      class="ps-alert ps-alert--danger"
+      role="alert"
+      data-test="benchmark-error"
+    >
+      <div>
+        <strong>性能实验执行失败</strong>
+        <p class="ps-benchmark__error-msg">{{ errorState.message }}</p>
+      </div>
+      <button
+        type="button"
+        class="ps-btn ps-btn--sm"
+        :disabled="running"
+        data-test="benchmark-retry"
+        @click="handleRun"
+      >
+        重试
+      </button>
+    </div>
+
+    <div v-if="running && !report" class="ps-benchmark__state" data-test="benchmark-running">
+      正在生成万条独立样本并测量顺序扫描与倒排索引耗时，请勿重复提交...
+    </div>
+
+    <div v-else-if="!report" class="ps-benchmark__state" data-test="benchmark-idle">
+      点击右上角“运行万条性能对比”按钮，调用 <code>POST /api/v1/benchmarks/search</code> 查看实测耗时与加速比。
+    </div>
+
+    <div v-else class="ps-benchmark__body" :class="{ 'is-updating': running }" data-test="benchmark-result">
+      <!-- Metrics shown OUTSIDE the table per design.md -->
+      <div class="ps-benchmark__summary" data-test="benchmark-summary">
+        <div class="ps-metric-card">
+          <span class="ps-metric-card__label">实验文献规模</span>
+          <strong class="ps-metric-card__value ps-tabular" data-test="benchmark-doc-count">
+            {{ formatInt(report.document_count) }} 条
+          </strong>
+        </div>
+
+        <div class="ps-metric-card">
+          <span class="ps-metric-card__label">倒排索引构建耗时</span>
+          <strong class="ps-metric-card__value ps-tabular" data-test="benchmark-build-ms">
+            {{ formatMs(report.index_build_ms) }} ms
+          </strong>
+        </div>
+
+        <div class="ps-metric-card">
+          <span class="ps-metric-card__label">完整编号集合一致性</span>
+          <strong class="ps-metric-card__value" data-test="benchmark-consistency-summary">
+            <span
+              class="ps-badge"
+              :class="allConsistent ? 'ps-badge--success' : 'ps-badge--danger'"
+            >
+              {{ consistencySummaryText }}
+            </span>
+          </strong>
+        </div>
+      </div>
+
+      <div class="ps-benchmark__table-wrap">
+        <table class="ps-benchmark__table" data-test="benchmark-table">
+          <thead>
+            <tr>
+              <th scope="col">查询条件</th>
+              <th scope="col" class="is-num">命中数</th>
+              <th scope="col">集合一致性</th>
+              <th scope="col" class="is-num">顺序扫描耗时 (ms)</th>
+              <th scope="col" class="is-num">倒排检索耗时 (ms)</th>
+              <th scope="col" class="is-num">加速比</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, idx) in items" :key="`${row.query}-${idx}`" data-test="benchmark-row">
+              <td class="ps-benchmark__query">{{ row.query }}</td>
+              <td class="is-num ps-tabular">{{ formatInt(row.matches) }}</td>
+              <td>
+                <span
+                  class="ps-badge"
+                  :class="row.same_ids ? 'ps-badge--success' : 'ps-badge--danger'"
+                  data-test="benchmark-same-ids"
+                >
+                  {{ row.same_ids ? '一致' : '不一致' }}
+                </span>
+              </td>
+              <td class="is-num ps-tabular">{{ formatMs(row.scan_ms) }}</td>
+              <td class="is-num ps-tabular">{{ formatMs(row.index_ms) }}</td>
+              <td class="is-num ps-tabular" data-test="benchmark-speedup">
+                <template v-if="row.speedup !== null && row.speedup !== undefined">
+                  <strong>{{ formatSpeedup(row.speedup) }}</strong>
+                </template>
+                <template v-else>
+                  <span class="ps-benchmark__null-speedup">
+                    —
+                    <small>({{ nullSpeedupReason(row) }})</small>
+                  </span>
+                </template>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p class="ps-benchmark__footnote">
+        说明：两种检索共享同一批已分词文献与筛选定义，计时终点统一为“得到完整命中编号集合”；网络、排序、定位和导出不计入查询耗时，倒排索引构建耗时已单列于表外。
+      </p>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, ref } from 'vue';
+import '../styles/search-tokens.css';
+import { isAbortError } from '../api/client.js';
+import { runSearchBenchmark } from '../api/benchmarks.js';
+
+const props = defineProps({
+  /** Injectable API runner; defaults to real POST /api/v1/benchmarks/search */
+  runBenchmarkApi: {
+    type: Function,
+    default: runSearchBenchmark
+  }
+});
+
+const emit = defineEmits(['completed', 'error']);
+
+const running = ref(false);
+const report = ref(null);
+const errorState = ref(null);
+
+let activeController = null;
+
+const items = computed(() => (Array.isArray(report.value?.items) ? report.value.items : []));
+
+const allConsistent = computed(
+  () => items.value.length > 0 && items.value.every((row) => row.same_ids === true)
+);
+
+const consistencySummaryText = computed(() => {
+  const total = items.value.length;
+  if (total === 0) return '无查询项';
+  const okCount = items.value.filter((row) => row.same_ids === true).length;
+  return okCount === total ? `全部一致 (${okCount}/${total})` : `存在差异 (${okCount}/${total})`;
+});
+
+function formatInt(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num.toLocaleString('en-US') : '—';
+}
+
+function formatMs(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '—';
+  return num >= 100 ? num.toFixed(1) : num.toFixed(2);
+}
+
+function formatSpeedup(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '—';
+  return `${num.toFixed(2)}x`;
+}
+
+function nullSpeedupReason(row) {
+  if (!row.same_ids) return '集合不一致';
+  if (Number(row.index_ms) === 0) return '索引耗时为 0';
+  return '不可计算';
+}
+
+async function handleRun() {
+  if (running.value) {
+    return;
+  }
+
+  running.value = true;
+  errorState.value = null;
+  activeController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
+  try {
+    const data = await props.runBenchmarkApi({ signal: activeController?.signal });
+    report.value = data;
+    emit('completed', data);
+  } catch (err) {
+    if (isAbortError(err)) {
+      return;
+    }
+    const normalized = {
+      status: err?.status ?? 0,
+      code: err?.code ?? 'unknown_error',
+      message: err?.message ?? '性能对比实验运行失败，请稍后重试'
+    };
+    errorState.value = normalized;
+    emit('error', normalized);
+  } finally {
+    running.value = false;
+    activeController = null;
+  }
+}
+
+onBeforeUnmount(() => {
+  if (activeController) {
+    activeController.abort();
+  }
+});
+
+defineExpose({ handleRun });
+</script>
+
+<style scoped>
+.ps-benchmark {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ps-benchmark__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ps-benchmark__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.ps-benchmark__subtitle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--ps-text-secondary);
+}
+
+.ps-benchmark__error-msg {
+  margin: 4px 0 0;
+}
+
+.ps-benchmark__state {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--ps-text-secondary);
+  background: var(--ps-surface-subtle);
+  border-radius: var(--ps-radius-sm);
+}
+
+.ps-benchmark__body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ps-benchmark__body.is-updating {
+  opacity: 0.65;
+}
+
+.ps-benchmark__summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ps-metric-card {
+  padding: 12px 14px;
+  border-radius: var(--ps-radius-sm);
+  border: 1px solid var(--ps-border);
+  background: var(--ps-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ps-metric-card__label {
+  font-size: 12px;
+  color: var(--ps-text-secondary);
+}
+
+.ps-metric-card__value {
+  font-size: 18px;
+  color: var(--ps-text);
+}
+
+.ps-benchmark__table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--ps-border);
+  border-radius: var(--ps-radius-sm);
+}
+
+.ps-benchmark__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.ps-benchmark__table th,
+.ps-benchmark__table td {
+  padding: 10px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--ps-border);
+}
+
+.ps-benchmark__table thead th {
+  background: var(--ps-surface-subtle);
+  font-weight: 600;
+  color: var(--ps-text-secondary);
+  white-space: nowrap;
+}
+
+.ps-benchmark__table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.ps-benchmark__table .is-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ps-benchmark__query {
+  font-weight: 500;
+  color: var(--ps-text);
+}
+
+.ps-benchmark__null-speedup {
+  color: var(--ps-text-muted);
+}
+
+.ps-benchmark__null-speedup small {
+  margin-left: 4px;
+  font-size: 11px;
+}
+
+.ps-benchmark__footnote {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ps-text-muted);
+}
+
+@media (max-width: 720px) {
+  .ps-benchmark__summary {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
