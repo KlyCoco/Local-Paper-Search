@@ -15,6 +15,7 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 from typing_extensions import TypedDict
 
+from paper_search.api.benchmarks import create_benchmark_router
 from paper_search.api.related import create_related_router
 from paper_search.api.search import create_search_router
 from paper_search.api.stats import create_stats_router
@@ -33,7 +34,9 @@ PositivePath = Annotated[int, Path(ge=1, le=MAX_ID)]
 PositivePage = Annotated[int, Query(ge=1)]
 PageSize = Annotated[int, Query(ge=1, le=100)]
 logger = logging.getLogger(__name__)
-SEARCH_SYNONYMS = FilePath(__file__).resolve().parents[2] / "resources/synonyms.json"
+BACKEND = FilePath(__file__).resolve().parents[2]
+SEARCH_SYNONYMS = BACKEND / "resources/synonyms.json"
+BENCHMARK_DATASET = BACKEND.parent / "data/generated/papers_10000.json"
 
 
 class ManagedImport(BaseModel):
@@ -187,6 +190,7 @@ def create_app(database: Database | None = None) -> FastAPI:
     api.include_router(create_search_router(read_search_index))
     api.include_router(create_related_router(read_search_index))
     api.include_router(create_stats_router(database))
+    api.include_router(create_benchmark_router(analyzer, BENCHMARK_DATASET))
     app.include_router(api)
     return app
 
