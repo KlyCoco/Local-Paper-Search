@@ -29,9 +29,10 @@ body { margin: 0; background: var(--ps-bg); }
 .library-panel { padding: clamp(16px, 3vw, 24px); min-width: 0; }
 .library-panel h2 { margin: 0 0 12px; font-size: 18px; }
 .library-panel h3 { margin: 22px 0 6px; font-size: 15px; }
-.library-preview { overflow: hidden; background: var(--ps-surface-subtle); }
+.library-preview { background: var(--ps-surface-subtle); }
 .library-preview h2 { margin: 0; }
-.library-preview img { display: block; max-width: 100%; max-height: 75vh; margin: 16px auto 0; object-fit: contain; background: white; box-shadow: var(--ps-shadow-md); }
+.library-reader-toolbar { position: sticky; top: 0; z-index: 1; padding-block: 8px; background: var(--ps-surface-subtle); }
+.library-preview img { display: block; max-width: 100%; height: auto; margin: 16px auto 0; background: white; box-shadow: var(--ps-shadow-md); }
 .library-detail-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 .library-stats-grid { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .library-metadata { display: grid; grid-template-columns: max-content 1fr; gap: 12px 18px; margin: 0; }

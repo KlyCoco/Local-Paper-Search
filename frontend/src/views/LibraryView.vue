@@ -47,7 +47,7 @@
                 <template v-else>{{ item.source_name }}</template>
                 <span v-if="item.row"> · 第 {{ item.row }} 条</span>
               </th>
-              <td>{{ statuses[item.status] }}</td><td>{{ item.message }}</td>
+              <td>{{ item.metadata_updated ? '已补录元数据' : statuses[item.status] }}</td><td>{{ item.message }}</td>
             </tr>
           </tbody>
         </table>

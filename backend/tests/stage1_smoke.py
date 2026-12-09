@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
+from zipfile import ZipFile
 
 import pymupdf
 
@@ -63,6 +64,9 @@ def write_samples(samples: Path, office: str | None) -> None:
     word.add_page_break()
     word.add_paragraph("SECOND WORD PAGE")
     word.save(samples / "分页.docx")
+    (samples / "伪装文本.docx").write_text("Plain text disguised as Word.", encoding="utf-8")
+    with ZipFile(samples / "损坏结构.docx", "w") as package:
+        package.writestr("word/document.xml", "<document/>")
     slides = Presentation()
     for title in ("FIRST SLIDE", "SECOND SLIDE", "THIRD SLIDE"):
         slide = slides.slides.add_slide(slides.slide_layouts[5])
@@ -176,8 +180,9 @@ def run() -> None:
         assert bound == json.loads(subprocess.check_output(bind, env=environment)), bound
         folder_id = bound["folder_id"]
         office_names = ["分页.docx", "课件.pptx", "分页.doc", "课件.ppt"] if office else ["分页.docx", "课件.pptx"]
+        invalid_docx_names = ["伪装文本.docx", "损坏结构.docx"]
         paths = ["正文.txt", "原页.pdf", "坏原件.pdf", "子目录/./正文.txt", "笔记.md", "条目.csv",
-                 "模板.txt", "../外部.txt", "扫描.pdf", "无文字扫描.pdf", *office_names]
+                 "模板.txt", "../外部.txt", "扫描.pdf", "无文字扫描.pdf", *office_names, *invalid_docx_names]
         with service(environment, work / "first.log") as base:
             assert expect_json(base, "/papers")["total"] == 0
             files = expect_json(base, f"/folders/{folder_id}/files")["items"]
@@ -188,8 +193,12 @@ def run() -> None:
                 print(item["source_name"], item["row"], item["status"], item["message"])
             expected = 8 + int(ocr) + (4 if office else 0)
             assert (result["imported"], result["failed"], result["versioned"], result["skipped"]) == (
-                expected, 5 + int(not ocr) + (0 if office else 2), 0, 0,
+                expected, 5 + int(not ocr) + (0 if office else 2) + len(invalid_docx_names), 0, 0,
             ), result
+            for item in result["items"][-len(invalid_docx_names):]:
+                assert item["status"] == "failed" and item["paper_id"] is None and item["version"] is None, item
+                assert "无法读取 DOCX 文件结构" in item["message"], item
+            assert expect_json(base, "/papers")["total"] == expected
             txt, pdf = (result["items"][position]["paper_id"] for position in (0, 1))
             assert txt != result["items"][3]["paper_id"], result
             assert_segment(base, txt, "第二页交接词", "preview_page", 2)
@@ -218,6 +227,14 @@ def run() -> None:
                         assert_segment(base, paper, "SECOND SLIDE", "slide", 2)
                         assert_segment(base, paper, "THIRD SLIDE", "slide", 3)
                     check_preview(base, paper, 1, 2)
+                word_id = indexed["分页.docx", None]["paper_id"]
+                word_path = samples / "分页.docx"
+                word_v1 = word_path.read_bytes()
+                word_path.write_bytes((samples / "伪装文本.docx").read_bytes())
+                replacement = expect_json(base, "/papers/import", {"folder_id": folder_id, "relative_paths": [word_path.name]})
+                assert replacement["failed"] == 1 and replacement["items"][0]["paper_id"] is None, replacement
+                assert_segment(base, word_id, "SECOND WORD PAGE", "preview_page", 2)
+                assert request(base, f"/papers/{word_id}/file")[2] == word_v1
             else:
                 assert sum("需要 LibreOffice" in item["message"] for item in result["items"]) == 2, result
             old_preview = check_preview(base, txt, 1, 2)

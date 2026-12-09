@@ -29,6 +29,7 @@
 - 同一目录绑定、同一规范化路径对应同一篇文件型文献。首次入库为 V1；与当前版内容一致时跳过，内容变化后再次导入或同步时追加版本。不同路径的同名文件各自建档。每版保存原件快照、提取文本和定位信息；新版本解析成功后一起切换当前版本与索引，失败时仍可使用旧版。
 - CSV 每条数据记录对应一篇文献，表头为 `title,authors,year,keywords,abstract`，title 必填，authors 和 keywords 单元格内用半角分号分隔。TXT 模板首个非空行以已知字段开头，每行写 `字段名=值`，记录间留空行；普通 TXT 按文件型文献处理。批量记录保存来源和从 1 起算的记录号，CSV 表头、空行和带引号的字段内换行不占用记录号。同格式、字节相同的批次再次导入时跳过已有记录。批量文件是导入载体，行记录的编辑、删除和恢复在库内进行。浏览器直接上传仅用于这种结构化导入，上传记录的 `source_path` 为 `null`。
 - 文本 PDF 按原页提取，扫描 PDF 的图像页经 OCR 后可检索。PPT/PPTX 按幻灯片提取，旧版 PPT 先转换；DOC/DOCX 生成固定分页预览，普通 TXT、MD 按预览分页。索引和预览共用该版本的页序。缺少转换器、OCR 失败等情况在逐项结果中显示具体原因。
+- PDF 导入会尝试从文档属性和首页文字提取标题、作者、发表年份、摘要及作者关键词。没有可靠信息时，标题沿用文件名，其余字段留空。重复导入内容未变的 PDF 也会尝试补录，保留手工编辑字段和已有非空值（旧版生成的文件名标题可以被识别到的标题替换）。补录不增加原件版本，逐项结果仍为 `skipped`，实际补录时另返回 `metadata_updated: true` 和说明。发表年份不使用 PDF 创建或修改日期。
 - 每项 status 为 imported、versioned、skipped 或 failed；批次返回四个同名计数。row 为批量记录号，普通文件或尚未定位到记录的载体错误为 null。失败项通过 `message` 给出原因，`paper_id` 和 `version` 为 null；个别文件或记录失败时保留其余成功项。
 - 同步检查已入库的有效文件型文献。原件内容变化并成功解析时追加一版，确认缺失时整篇回收。解析失败保留当前版并记录原因。绑定目录不可访问或扫描失败时返回 503，保留同步前的状态。新增文件通过导入登记，批量记录始终在库内维护。
 
@@ -49,7 +50,7 @@
 | GET /papers/{paper_id} | 详情；source_path 供用户核对删除目标 | 200，当前记录，附当前版本的 `text_segments` |
 | PATCH /papers/{paper_id} | JSON，可修改 title、authors、year、keywords、abstract | 200，更新后的文献记录；同步刷新搜索和统计 |
 | GET /papers/{paper_id}/file | 获取当前版原件 | 200，二进制和文件名；批量行记录无独立原件时返回 404 |
-| GET /papers/{paper_id}/versions | 查看历史，最新在前 | 200，items 含 version、created_at、is_current、file_url |
+| GET /papers/{paper_id}/versions | 查看历史，最新在前 | 200，items 含 version、created_at、is_current、file_url、page_count |
 | GET /papers/{paper_id}/versions/{version}/file | 读取指定版本的快照 | 200，下载该版本原件 |
 | GET /papers/{paper_id}/versions/{version}/preview | 查询参数 page，从 1 起算，默认 1 | 200，指定页或幻灯片的 `image/png` 预览；越界返回 422 |
 | DELETE /papers/{paper_id} | 界面先显示源路径并确认；可通过查询参数 `expected_version` 传入确认时的版本 | 204，移入回收站；重复删除已回收的同一编号也返回 204 |
@@ -63,11 +64,12 @@
   "paper_id": 17, "title": "信息检索课件", "authors": ["陈老师"], "year": 2025,
   "keywords": ["信息检索", "倒排索引"], "abstract": "介绍如何根据词查找文献。",
   "source_name": "信息检索课件.pdf", "source_path": "示例资料/课程/信息检索课件.pdf",
-  "version": 2, "version_count": 2, "text_status": "ready", "file_url": "/api/v1/papers/17/file"
+  "version": 2, "version_count": 2, "page_count": 12, "text_status": "ready", "file_url": "/api/v1/papers/17/file"
 }
 ```
 
 - PATCH 只更新请求中提供的字段。`year` 用 `null` 清空，作者和关键词用空数组清空，摘要用空字符串清空。元数据编辑沿用当前版本号，结构化行的正文片段随元数据更新并保留来源记录号。
+- `page_count` 是该版本可预览的总页数，结构化记录为 `0`。详情的「阅读原文」默认打开当前版本第 1 页。搜索定位复用命中的版本和页码，翻页时保持同一版本。
 - 平台删除文件型文献时，后端按绑定路径和当前版本的内容核对原件。Windows 确认接收原件后，文献和全部版本一起进入平台回收站。原件在核对时发现不同内容、确认版本过期或 Windows 回收失败时返回错误并保留有效记录。批量行记录仅回收选中的一条，保留 CSV 或模板 TXT 及其他记录。
 - 用户在资源管理器删除受管原件后，启动或刷新时由后端确认文件确实缺失，再整篇回收。目录掉线、无权限或扫描失败时保留记录。回收后从列表、搜索、统计、关联图和推荐引用中移除；历史版不会自动成为最新版。
 - 平台恢复时，从保存的最新快照还原缺失的源文件，并恢复全部可查看版本和当前索引。原路径已有相同内容时直接重新关联，有其他内容时返回 409 并保留原路径内容。结构化行记录只恢复库内数据。在回收状态下通过 `/papers/{paper_id}` 及其原件、历史、预览路径访问该文献，返回 404。

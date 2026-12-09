@@ -58,6 +58,7 @@ def original(version):
     with pymupdf.open() as document:
         document.new_page().insert_text((65, 90), f"FIRST PAGE OF VERSION {version}", fontsize=22)
         document.new_page().insert_text((65, 90), f"version{version}page2only", fontsize=26)
+        document.set_metadata({"keywords": "Explainable AI"})
         return document.tobytes()
 
 
@@ -77,18 +78,40 @@ def search(page, term):
 def check_preview(page, paper_id, version, pdf):
     link = page.locator('[data-test="result-preview-link"]')
     path = f"/api/v1/papers/{paper_id}/versions/{version}/preview?page=2"
-    with page.expect_response(lambda response: response.url.endswith(path)) as preview:
-        link.click()
-    response = preview.value
-    assert response.ok and response.headers["content-type"] == "image/png"
+    link.click()
     expect(page.get_by_role("heading", name="命中预览")).to_be_visible()
+    wait_for_preview(page, path)
+    response = page.request.get(path)
+    assert response.ok and response.headers["content-type"] == "image/png"
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        image = document[1].get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
+        assert response.body() == image.tobytes("png")
+
+
+def wait_for_preview(page, path):
+    expect(page.locator(".library-preview img")).to_have_attribute("src", path)
     page.wait_for_function("""() => {
       const image = document.querySelector('.library-preview img');
       return image?.complete && image.naturalWidth > 0;
     }""")
-    with pymupdf.open(stream=pdf, filetype="pdf") as document:
-        image = document[1].get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
-        assert response.body() == image.tobytes("png")
+
+
+def check_reader(page, paper_id, version):
+    def open_page(action, number):
+        path = f"/api/v1/papers/{paper_id}/versions/{version}/preview?page={number}"
+        action.click()
+        wait_for_preview(page, path)
+
+    open_page(page.get_by_role("link", name="阅读原文"), 1)
+    expect(page.get_by_role("heading", name="原文阅读")).to_be_visible()
+    previous = page.get_by_role("button", name="上一页")
+    following = page.get_by_role("button", name="下一页")
+    expect(previous).to_be_disabled()
+    open_page(following, 2)
+    expect(following).to_be_disabled()
+    open_page(previous, 1)
+    page.get_by_role("link", name="关闭预览").click()
+    expect(page.get_by_role("heading", name="原文阅读")).to_have_count(0)
 
 
 def assert_total(page, term, count):
@@ -209,6 +232,9 @@ def exercise(page, binding, pdf, v1, v2, config, feed_url):
     assert imported["imported"] == 2
     print("PASS browser folder selection flow with substituted native dialog, real PDF/CSV imports")
     page.get_by_role("link", name=pdf.name).click()
+    expect(page.get_by_role("region", name="文献资料").get_by_text("Explainable AI", exact=True)).to_be_visible()
+    check_reader(page, paper_id, 1)
+    print("PASS browser shows PDF keywords and opens page 1 and turns pages without downloading")
     page.get_by_role("button", name="编辑元数据").click()
     page.get_by_label("作者（每行一位）").fill("验收作者")
     page.get_by_label("关键词（每行一个）").fill("倒排索引")

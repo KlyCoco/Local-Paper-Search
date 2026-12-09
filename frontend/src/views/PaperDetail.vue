@@ -13,6 +13,7 @@
           <h1>{{ paper.title }}</h1>
         </div>
         <div class="library-actions">
+          <RouterLink v-if="paper.page_count > 0" class="ps-btn ps-btn--primary" :to="readerRoute(paper.version, 1)">阅读原文</RouterLink>
           <a v-if="resolveLibraryLink(paper.file_url)" class="ps-btn" :href="resolveLibraryLink(paper.file_url)">下载当前原件</a>
           <button class="ps-btn" :disabled="saving" @click="startEdit">编辑元数据</button>
           <button class="ps-btn library-danger" :disabled="saving" @click="confirmDialog.showModal()">移入回收站</button>
@@ -52,18 +53,25 @@
         </div>
       </dialog>
 
-      <section v-if="hit" class="ps-card library-panel library-preview" aria-labelledby="preview-heading">
-        <header class="library-section-head">
+      <section v-if="reader" ref="previewPanel" class="ps-card library-panel library-preview" aria-labelledby="preview-heading">
+        <header class="library-section-head library-reader-toolbar">
           <div>
-            <h2 id="preview-heading">命中预览</h2>
-            <p>V{{ hit.version }} · {{ hit.position }}</p>
+            <h2 id="preview-heading">{{ reader.kind ? '命中预览' : '原文阅读' }}</h2>
+            <p role="status">V{{ reader.version }} · {{ reader.position }} / 共 {{ reader.pageCount }} 页</p>
           </div>
-          <RouterLink class="ps-btn" :to="{ name: 'paper', params: { paperId } }">关闭预览</RouterLink>
+          <div class="library-actions" role="group" aria-label="原文翻页">
+            <button class="ps-btn" :disabled="reader.page <= 1" @click="turnPage(-1)">上一页</button>
+            <button class="ps-btn" :disabled="reader.page >= reader.pageCount" @click="turnPage(1)">下一页</button>
+            <RouterLink class="ps-btn" :to="{ name: 'paper', params: { paperId } }">关闭预览</RouterLink>
+          </div>
         </header>
-        <p v-if="previewError" class="ps-alert ps-alert--danger" role="alert">预览加载失败，请返回检索并重新打开定位。</p>
-        <img v-else :key="hit.src" :src="hit.src" :alt="`${paper.title} V${hit.version} ${hit.position}`" @error="previewError = true">
+        <div v-if="previewError" class="ps-alert ps-alert--danger" role="alert">
+          <span>此页预览加载失败。</span>
+          <button class="ps-btn" @click="previewError = false">重新加载</button>
+        </div>
+        <img v-else :key="reader.src" :src="reader.src" :alt="`${paper.title} V${reader.version} ${reader.position}`" @error="previewError = true">
       </section>
-      <p v-else-if="route.query.preview" class="ps-alert ps-alert--danger" role="alert">该预览地址与文献不匹配，请从检索结果重新打开。</p>
+      <p v-else-if="route.query.preview" class="ps-alert ps-alert--danger" role="alert">此预览不可用。请打开当前版本，或从检索结果重新定位。</p>
 
       <div class="library-detail-grid">
         <section class="ps-card library-panel" aria-labelledby="metadata-heading">
@@ -119,6 +127,7 @@ const loading = ref(false);
 const error = ref('');
 const reload = ref(0);
 const previewError = ref(false);
+const previewPanel = ref(null);
 const draft = ref(null);
 const saving = ref(false);
 const saveNotice = ref('');
@@ -128,23 +137,28 @@ const confirmDialog = ref(null);
 const deleting = ref(false);
 const deleteError = ref('');
 
-const hit = computed(() => {
+const reader = computed(() => {
   const raw = route.query.preview;
   if (typeof raw !== 'string') return null;
   const parts = /^\/api\/v1\/papers\/(\d+)\/versions\/([1-9]\d*)\/preview\?page=([1-9]\d*)$/.exec(raw);
   if (!parts || parts[1] !== props.paperId) return null;
-  const kind = route.query.kind;
-  const location = ['pdf_page', 'slide', 'preview_page'].includes(kind) ? { kind, number: parts[3] } : null;
-  return { src: resolveLibraryLink(raw), version: parts[2], position: formatLocationLabel(location, parts[3]) };
+  const version = Number(parts[2]);
+  const page = Number(parts[3]);
+  const pageCount = versions.value.find((entry) => entry.version === version)?.page_count ?? 0;
+  if (!Number.isSafeInteger(page) || page > pageCount) return null;
+  const kind = ['pdf_page', 'slide', 'preview_page'].includes(route.query.kind) ? route.query.kind : null;
+  const position = formatLocationLabel(kind && { kind, number: page }, page);
+  return { src: resolveLibraryLink(raw), version, page, pageCount, kind, position };
 });
 
-watch(hit, () => { previewError.value = false; });
+watch(reader, () => { previewError.value = false; });
 watch([() => props.paperId, reload], async ([paperId], _, onCleanup) => {
   const controller = new AbortController();
   onCleanup(() => controller.abort());
   loading.value = true;
   error.value = '';
   paper.value = null;
+  versions.value = [];
   draft.value = null;
   saveError.value = '';
   saveNotice.value = '';
@@ -160,6 +174,21 @@ watch([() => props.paperId, reload], async ([paperId], _, onCleanup) => {
     if (!controller.signal.aborted) loading.value = false;
   }
 }, { immediate: true });
+
+function readerRoute(version, page, kind) {
+  return {
+    name: 'paper', params: { paperId: props.paperId },
+    query: { preview: `/api/v1/papers/${props.paperId}/versions/${version}/preview?page=${page}`, kind: kind || undefined }
+  };
+}
+
+async function turnPage(offset) {
+  const { version, page, pageCount, kind } = reader.value;
+  const next = page + offset;
+  if (next < 1 || next > pageCount) return;
+  await router.replace(readerRoute(version, next, kind));
+  previewPanel.value?.scrollIntoView?.({ block: 'start' });
+}
 
 function startEdit() {
   const record = paper.value;

@@ -10,7 +10,7 @@ from pathlib import Path
 from paper_search.errors import ImportFailure, LibraryError
 from paper_search.services.extraction import Extracted
 from paper_search.services.folders import folder_root
-from paper_search.services.structured import Metadata
+from paper_search.services.structured import FIELDS, Metadata
 
 DEFAULT_DATABASE = Path(__file__).resolve().parents[3] / "data" / "library" / "library.sqlite3"
 
@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS papers (
     year INTEGER,
     keywords TEXT NOT NULL,
     abstract TEXT NOT NULL,
+    manual_metadata TEXT NOT NULL DEFAULT '[]',
     deleted_at TEXT
 );
 CREATE TABLE IF NOT EXISTS versions (
@@ -66,7 +67,7 @@ CREATE TABLE IF NOT EXISTS recommendation_cache (
 """
 
 CURRENT_PAPERS = """
-SELECT p.*, v.version, v.digest, v.text_status, p.source_row IS NULL AS has_file,
+SELECT p.*, v.version, v.digest, v.text_status, v.page_count, p.source_row IS NULL AS has_file,
        v.page_count > 0 AND (v.preview_pdf IS NOT NULL OR v.snapshot IS NOT NULL) AS has_preview
 FROM papers p JOIN versions v ON v.paper_id = p.paper_id AND v.version = (
     SELECT MAX(version) FROM versions WHERE paper_id = p.paper_id
@@ -119,8 +120,11 @@ class Database:
         try:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
-            if "deleted_at" not in {column[1] for column in connection.execute("PRAGMA table_info(papers)")}:
+            columns = {column[1] for column in connection.execute("PRAGMA table_info(papers)")}
+            if "deleted_at" not in columns:
                 connection.execute("ALTER TABLE papers ADD COLUMN deleted_at TEXT")
+            if "manual_metadata" not in columns:
+                connection.execute("ALTER TABLE papers ADD COLUMN manual_metadata TEXT NOT NULL DEFAULT '[]'")
             connection.commit()
         finally:
             connection.close()
@@ -159,6 +163,13 @@ class Database:
         with self.connect() as connection:
             return self._current(connection, identity)
 
+    def backfill_pdf_metadata(self, source: Source, previous: Version, metadata: Metadata) -> bool:
+        with self.connect(write=True) as connection:
+            latest = self._current(connection, source.identity)
+            if latest is None or latest != previous or latest.deleted_at is not None:
+                raise ImportFailure("补录期间文献状态已变化，请刷新后重试")
+            return self._fill_pdf_metadata(connection, latest.paper_id, metadata)
+
     def save_version(
         self, source: Source, metadata: Metadata, extracted: Extracted,
         snapshot: bytes | None, previous: Version | None = None,
@@ -177,7 +188,16 @@ class Database:
             return "skipped", latest.paper_id, latest.number
         if latest != previous:
             raise ImportFailure("导入期间已有其他请求更新了该文献，请重试")
-        paper_id = latest.paper_id if latest else self._insert_paper(connection, source, metadata)
+        pdf_metadata = extracted.pdf_metadata
+        if latest:
+            paper_id = latest.paper_id
+            if pdf_metadata is not None:
+                self._fill_pdf_metadata(connection, paper_id, pdf_metadata)
+        else:
+            if pdf_metadata is not None:
+                metadata = Metadata(pdf_metadata.title or metadata.title, pdf_metadata.authors,
+                                    pdf_metadata.year, pdf_metadata.keywords, pdf_metadata.abstract)
+            paper_id = self._insert_paper(connection, source, metadata)
         version = latest.number + 1 if latest else 1
         connection.execute(
             """INSERT INTO versions
@@ -214,9 +234,37 @@ class Database:
             "paper_id": paper_id, "title": row["title"], "authors": json.loads(row["authors"]),
             "year": row["year"], "keywords": json.loads(row["keywords"]), "abstract": row["abstract"],
             "source_name": row["source_name"], "source_path": row["source_path"],
-            "version": row["version"], "version_count": row["version"], "text_status": row["text_status"],
+            "version": row["version"], "version_count": row["version"], "page_count": row["page_count"],
+            "text_status": row["text_status"],
             "file_url": f"/api/v1/papers/{paper_id}/file" if row["has_file"] else None,
         }
+
+    @staticmethod
+    def _write_metadata(connection: sqlite3.Connection, paper_id: int, metadata: Metadata) -> None:
+        connection.execute(
+            "UPDATE papers SET title = ?, authors = ?, year = ?, keywords = ?, abstract = ? WHERE paper_id = ?",
+            (metadata.title, json.dumps(metadata.authors, ensure_ascii=False), metadata.year,
+             json.dumps(metadata.keywords, ensure_ascii=False), metadata.abstract, paper_id),
+        )
+
+    def _fill_pdf_metadata(self, connection: sqlite3.Connection, paper_id: int, metadata: Metadata) -> bool:
+        row = self.current_paper(connection, paper_id)
+        record = self._paper_record(row)
+        manual = set(json.loads(row["manual_metadata"]))
+        # Old file imports used the filename stem as the title. This is the only
+        # non-empty value that can be recognized as an import placeholder.
+        missing = {field for field in FIELDS if not record[field] or (
+            isinstance(record[field], str) and not record[field].strip()
+        )}
+        if record["title"] == Path(record["source_name"]).stem:
+            missing.add("title")
+        updates = {field: getattr(metadata, field) for field in missing - manual
+                   if getattr(metadata, field) and getattr(metadata, field) != record[field]}
+        if not updates:
+            return False
+        record.update(updates)
+        self._write_metadata(connection, paper_id, Metadata(**{field: record[field] for field in FIELDS}))
+        return True
 
     def list_papers(self, page: int, page_size: int) -> dict:
         with self.connect() as connection:
@@ -273,11 +321,10 @@ class Database:
                 record.update(updates)
                 metadata = Metadata(record["title"], record["authors"], record["year"],
                                     record["keywords"], record["abstract"])
-                connection.execute(
-                    "UPDATE papers SET title = ?, authors = ?, year = ?, keywords = ?, abstract = ? WHERE paper_id = ?",
-                    (metadata.title, json.dumps(metadata.authors, ensure_ascii=False), metadata.year,
-                     json.dumps(metadata.keywords, ensure_ascii=False), metadata.abstract, paper_id),
-                )
+                self._write_metadata(connection, paper_id, metadata)
+                manual = set(json.loads(row["manual_metadata"])) | updates.keys()
+                connection.execute("UPDATE papers SET manual_metadata = ? WHERE paper_id = ?",
+                                   (json.dumps(sorted(manual)), paper_id))
                 if row["source_row"] is not None:
                     connection.execute(
                         "UPDATE text_segments SET text = ? WHERE paper_id = ? AND version = ? AND kind = 'record'",
@@ -370,11 +417,12 @@ class Database:
         with self.connect() as connection:
             self._require_paper(connection, paper_id)
             rows = connection.execute(
-                """SELECT version, created_at, snapshot IS NOT NULL AS has_file FROM versions
+                """SELECT version, created_at, page_count, snapshot IS NOT NULL AS has_file FROM versions
                    WHERE paper_id = ? ORDER BY version DESC""", (paper_id,),
             )
             return {"items": [
                 {"version": row["version"], "created_at": row["created_at"], "is_current": index == 0,
+                 "page_count": row["page_count"],
                  "file_url": f"/api/v1/papers/{paper_id}/versions/{row['version']}/file" if row["has_file"] else None}
                 for index, row in enumerate(rows)
             ]}

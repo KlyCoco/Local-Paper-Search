@@ -1,20 +1,32 @@
+import logging
 import os
 import shutil
 import subprocess
 from dataclasses import dataclass
 from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile, ZipFile
+from zlib import error as ZlibError
 
 import pymupdf
+from defusedxml.common import DefusedXmlException
+from defusedxml.ElementTree import fromstring
 
 from paper_search.errors import ImportFailure, LibraryError
+from paper_search.services.pdf_metadata import extract_metadata
+from paper_search.services.structured import Metadata
 
 OFFICE_EXTENSIONS = frozenset({".ppt", ".pptx", ".doc", ".docx"})
 SLIDE_EXTENSIONS = frozenset({".ppt", ".pptx"})
+DOCX_MAIN_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+PACKAGE_CONTENT_TYPES_NS = "{http://schemas.openxmlformats.org/package/2006/content-types}"
 # MuPDF calls must not run concurrently in FastAPI worker threads.
 _pdf_lock = Lock()
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -30,6 +42,7 @@ class Extracted:
     segments: list[Segment]
     page_count: int = 0
     preview_pdf: bytes | None = None
+    pdf_metadata: Metadata | None = None
 
 
 @lru_cache(maxsize=1)
@@ -56,7 +69,26 @@ def ocr_page(page: pymupdf.Page) -> str:
         raise ImportFailure(f"PDF 第 {page.number + 1} 页 OCR 失败（{error}）") from error
 
 
-def extract_pdf(content: bytes, kind: str, *, ocr: bool = False) -> tuple[list[Segment], int]:
+def optional_pdf_metadata(document: pymupdf.Document) -> Metadata | None:
+    try:
+        return extract_metadata(document)
+    except (ValueError, RuntimeError, OverflowError) as error:
+        logger.warning("PDF 元数据无法读取，继续处理正文（%s）", error)
+        return None
+
+
+def read_pdf_metadata(content: bytes) -> Metadata | None:
+    """Read metadata alone when the matching PDF already has stored body text and previews."""
+    try:
+        with _pdf_lock, pymupdf.open(stream=content, filetype="pdf") as document:
+            if document.page_count and not document.needs_pass:
+                return optional_pdf_metadata(document)
+    except (ValueError, RuntimeError) as error:
+        logger.warning("已入库 PDF 的元数据无法读取（%s）", error)
+    return None
+
+
+def extract_pdf(content: bytes, kind: str, *, ocr: bool = False) -> Extracted:
     try:
         with pymupdf.open(stream=content, filetype="pdf") as document:
             if document.needs_pass:
@@ -70,25 +102,62 @@ def extract_pdf(content: bytes, kind: str, *, ocr: bool = False) -> tuple[list[S
                     text = ocr_page(page)
                 if text:
                     segments.append(Segment(text, number, kind, number))
-            return segments, document.page_count
+            metadata = optional_pdf_metadata(document) if kind == "pdf_page" else None
+            return Extracted(segments, document.page_count, pdf_metadata=metadata)
     except (RuntimeError, ValueError) as error:
         raise ImportFailure(f"PDF 解析失败（{error}）") from error
 
 
 def find_soffice() -> str | None:
     configured = os.environ.get("PAPER_SEARCH_SOFFICE")
-    executable = configured or shutil.which("soffice") or shutil.which("libreoffice")
-    if not executable and os.name == "nt":
-        for variable in ("ProgramFiles", "ProgramFiles(x86)"):
-            directory = os.environ.get(variable)
-            if directory:
-                candidate = Path(directory) / "LibreOffice" / "program" / "soffice.com"
-                if candidate.is_file():
-                    return str(candidate)
-    return executable
+    if configured:
+        if Path(configured).is_file():
+            return configured
+        raise ImportFailure(f"PAPER_SEARCH_SOFFICE 指向的文件不存在：{configured}")
+    for name in ("soffice", "soffice.com", "soffice.exe", "libreoffice"):
+        executable = shutil.which(name)
+        if executable:
+            return executable
+    if os.name != "nt":
+        return None
+    # Windows default and per-user install locations.
+    roots = [os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        roots.append(Path(local) / "Programs")
+    for root in roots:
+        if not root:
+            continue
+        # Prefer the console launcher so subprocess.run blocks until conversion finishes.
+        for name in ("soffice.com", "soffice.exe"):
+            candidate = Path(root) / "LibreOffice" / "program" / name
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def validate_docx(content: bytes) -> None:
+    message = "无法读取 DOCX 文件结构，请确认文件格式正确、未损坏且未加密"
+    try:
+        with ZipFile(BytesIO(content)) as package:
+            package.getinfo("_rels/.rels")
+            manifest = fromstring(package.read("[Content_Types].xml"))
+            if manifest.tag == f"{PACKAGE_CONTENT_TYPES_NS}Types":
+                for part in manifest.findall(f"{PACKAGE_CONTENT_TYPES_NS}Override"):
+                    if part.get("ContentType") == DOCX_MAIN_CONTENT_TYPE:
+                        name = part.get("PartName", "")
+                        if name.startswith("/") and package.getinfo(name[1:]).file_size:
+                            return
+    except (BadZipFile, ParseError, DefusedXmlException, LookupError, ValueError,
+            RuntimeError, EOFError, OSError, ZlibError) as error:
+        raise ImportFailure(message) from error
+    raise ImportFailure(message)
 
 
 def convert_office(content: bytes, extension: str) -> bytes:
+    if extension == ".docx":
+        # LibreOffice can autodetect plain text despite the .docx extension.
+        validate_docx(content)
     executable = find_soffice()
     if not executable:
         raise ImportFailure(f"{extension.upper().lstrip('.')} 转换需要 LibreOffice（soffice）")
@@ -168,14 +237,13 @@ def extract_plain(text: str) -> Extracted:
 def extract_file(content: bytes, extension: str, text: str | None) -> Extracted:
     if extension == ".pdf":
         with _pdf_lock:
-            segments, page_count = extract_pdf(content, "pdf_page", ocr=True)
-        return Extracted(segments, page_count)
+            return extract_pdf(content, "pdf_page", ocr=True)
     if extension in OFFICE_EXTENSIONS:
         preview = convert_office(content, extension)
         kind = "slide" if extension in SLIDE_EXTENSIONS else "preview_page"
         with _pdf_lock:
-            segments, page_count = extract_pdf(preview, kind)
-        return Extracted(segments, page_count, preview)
+            result = extract_pdf(preview, kind)
+        return Extracted(result.segments, result.page_count, preview)
     if text is None:
         raise ImportFailure("缺少可解析的正文")
     try:

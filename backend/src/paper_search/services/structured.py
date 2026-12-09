@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from paper_search.errors import ImportFailure
 
 FIELDS = ("title", "authors", "year", "keywords", "abstract")
+# Candidate delimiters probed in order; the first whose header line yields the required
+# fields wins. Comma is the conventional default and stays last as a fallback.
+CSV_DELIMITERS = ("\t", ";", "|", ",")
 
 
 @dataclass(frozen=True)
@@ -52,14 +55,33 @@ def metadata_from_fields(fields: dict[str, str]) -> Metadata:
     )
 
 
+def _normalize_header(value: str) -> str:
+    # decode_text already strips a leading UTF-8 BOM; this keeps csv_records usable
+    # when called directly with text that still carries one.
+    return value.strip().lstrip("\ufeff").lower()
+
+
+def _detect_delimiter(text: str) -> str:
+    first_line = text.partition("\n")[0]
+    for delimiter in CSV_DELIMITERS:
+        if set(FIELDS).issubset({_normalize_header(part) for part in first_line.split(delimiter)}):
+            return delimiter
+    return ","
+
+
 def csv_records(text: str) -> Iterator[tuple[int, Metadata | ImportFailure]]:
-    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    text = text.lstrip("\ufeff")
+    delimiter = _detect_delimiter(text)
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
     try:
-        headers = [value.strip().lower() for value in next(reader, [])]
+        headers = [_normalize_header(value) for value in next(reader, [])]
     except csv.Error as error:
         raise ImportFailure(f"CSV 表头无效（{error}）") from error
-    if len(headers) != len(FIELDS) or set(headers) != set(FIELDS):
-        raise ImportFailure(f"CSV 表头须包含 {','.join(FIELDS)}")
+    if len(headers) != len(set(headers)):
+        raise ImportFailure("CSV 表头字段不能重复")
+    missing = [field for field in FIELDS if field not in headers]
+    if missing:
+        raise ImportFailure(f"CSV 表头缺少必需字段：{'、'.join(missing)}（当前表头：{', '.join(headers)}）")
     number = 0
     while True:
         try:

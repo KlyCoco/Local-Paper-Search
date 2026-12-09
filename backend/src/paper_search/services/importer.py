@@ -6,7 +6,7 @@ from pathlib import Path, PureWindowsPath
 
 from paper_search.database import Database, Source, Version
 from paper_search.errors import ImportFailure, LibraryError
-from paper_search.services.extraction import Extracted, Segment, extract_file
+from paper_search.services.extraction import Extracted, Segment, extract_file, read_pdf_metadata
 from paper_search.services.folders import EXTENSIONS, resolve_source
 from paper_search.services.structured import Metadata, csv_records, decode_text, is_structured_txt, txt_records
 
@@ -98,6 +98,12 @@ class Importer:
         if previous and previous.deleted_at is not None:
             raise ImportFailure("文献已在回收站，请先恢复")
         if previous and previous.digest == source.digest:
+            if extension == ".pdf":
+                metadata = read_pdf_metadata(content)
+                if metadata and self.database.backfill_pdf_metadata(source, previous, metadata):
+                    result = item_result(source.name, None, "skipped", "已补录 PDF 元数据，原件版本未变化",
+                                         previous.paper_id, previous.number)
+                    return [result | {"metadata_updated": True}]
             return [success(source, ("skipped", previous.paper_id, previous.number))]
         text = decode_text(content) if extension in {".csv", ".txt", ".md", ".markdown"} else None
         if extension == ".csv" or (previous is None and extension == ".txt" and is_structured_txt(text)):
