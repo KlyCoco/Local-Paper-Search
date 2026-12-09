@@ -1,0 +1,197 @@
+/* Local-Paper-Search: Scoped Design Tokens & Utility Base
+ * Prefix `.ps-` and `--ps-*` prevent collisions with host application styles.
+ */
+
+:root {
+  --ps-font-sans: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --ps-font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+
+  --ps-bg: #f6f8fb;
+  --ps-surface: #ffffff;
+  --ps-surface-subtle: #f1f5f9;
+  --ps-border: #dbe3ee;
+  --ps-border-strong: #b9c7da;
+
+  --ps-text: #14213d;
+  --ps-text-secondary: #475569;
+  --ps-text-muted: #64748b;
+
+  --ps-primary: #1d4ed8;
+  --ps-primary-hover: #1e40af;
+  --ps-primary-soft: #eff6ff;
+  --ps-primary-border: #bfdbfe;
+
+  --ps-mark-bg: #fef08a;
+  --ps-mark-text: #713f12;
+
+  --ps-success: #15803d;
+  --ps-success-soft: #f0fdf4;
+  --ps-success-border: #bbf7d0;
+
+  --ps-warning: #b45309;
+  --ps-warning-soft: #fffbeb;
+  --ps-warning-border: #fde68a;
+
+  --ps-danger: #b91c1c;
+  --ps-danger-soft: #fef2f2;
+  --ps-danger-border: #fecaca;
+
+  --ps-radius-sm: 6px;
+  --ps-radius-md: 10px;
+  --ps-radius-lg: 14px;
+
+  --ps-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --ps-shadow-md: 0 4px 14px rgba(15, 23, 42, 0.07);
+}
+
+.ps-scope {
+  font-family: var(--ps-font-sans);
+  color: var(--ps-text);
+  line-height: 1.55;
+  box-sizing: border-box;
+}
+
+.ps-scope *,
+.ps-scope *::before,
+.ps-scope *::after {
+  box-sizing: border-box;
+}
+
+.ps-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.2;
+  border-radius: var(--ps-radius-sm);
+  border: 1px solid var(--ps-border-strong);
+  background: var(--ps-surface);
+  color: var(--ps-text);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ps-btn:hover:not(:disabled) {
+  background: var(--ps-surface-subtle);
+}
+
+.ps-btn:focus-visible {
+  outline: 2px solid var(--ps-primary);
+  outline-offset: 2px;
+}
+
+.ps-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ps-btn--primary {
+  background: var(--ps-primary);
+  border-color: var(--ps-primary);
+  color: #ffffff;
+}
+
+.ps-btn--primary:hover:not(:disabled) {
+  background: var(--ps-primary-hover);
+  border-color: var(--ps-primary-hover);
+}
+
+.ps-btn--ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ps-text-secondary);
+}
+
+.ps-btn--ghost:hover:not(:disabled) {
+  background: var(--ps-surface-subtle);
+  color: var(--ps-text);
+}
+
+.ps-btn--sm {
+  padding: 5px 10px;
+  font-size: 13px;
+}
+
+.ps-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  border: 1px solid var(--ps-border);
+  background: var(--ps-surface-subtle);
+  color: var(--ps-text-secondary);
+}
+
+.ps-badge--primary {
+  background: var(--ps-primary-soft);
+  border-color: var(--ps-primary-border);
+  color: var(--ps-primary);
+}
+
+.ps-badge--success {
+  background: var(--ps-success-soft);
+  border-color: var(--ps-success-border);
+  color: var(--ps-success);
+}
+
+.ps-badge--warning {
+  background: var(--ps-warning-soft);
+  border-color: var(--ps-warning-border);
+  color: var(--ps-warning);
+}
+
+.ps-badge--danger {
+  background: var(--ps-danger-soft);
+  border-color: var(--ps-danger-border);
+  color: var(--ps-danger);
+}
+
+.ps-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-alert {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--ps-radius-md);
+  border: 1px solid var(--ps-border);
+  background: var(--ps-surface);
+  font-size: 14px;
+}
+
+.ps-alert--danger {
+  background: var(--ps-danger-soft);
+  border-color: var(--ps-danger-border);
+  color: var(--ps-danger);
+}
+
+.ps-alert--warning {
+  background: var(--ps-warning-soft);
+  border-color: var(--ps-warning-border);
+  color: var(--ps-warning);
+}
+
+.ps-card {
+  background: var(--ps-surface);
+  border: 1px solid var(--ps-border);
+  border-radius: var(--ps-radius-md);
+  box-shadow: var(--ps-shadow-sm);
+}
+
+.ps-mark {
+  background: var(--ps-mark-bg);
+  color: var(--ps-mark-text);
+  padding: 0 2px;
+  border-radius: 3px;
+  font-weight: 600;
+}
