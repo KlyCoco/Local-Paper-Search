@@ -73,10 +73,10 @@ def _elapsed_ns(operation: Callable[[], set[int]]) -> int:
     return elapsed
 
 
-def _measure(label: str, scan: Callable[[], set[int]], lookup: Callable[[], set[int]]) -> dict:
+def _measure(label: str, scan: Callable[[], set[int]], lookup: Callable[[], set[int]], repetitions: int) -> dict:
     scanned, indexed = scan(), lookup()
     scan_samples, index_samples = [], []
-    for run in range(REPETITIONS):
+    for run in range(repetitions):
         if run % 2 == 0:
             scan_samples.append(_elapsed_ns(scan))
             index_samples.append(_elapsed_ns(lookup))
@@ -86,7 +86,10 @@ def _measure(label: str, scan: Callable[[], set[int]], lookup: Callable[[], set[
     return compare_result(label, scanned, indexed, median(scan_samples), median(index_samples))
 
 
-def run_benchmark(analyzer: TermAnalyzer, dataset_path: Path) -> dict:
+def run_benchmark(analyzer: TermAnalyzer, dataset_path: Path, *, repetitions: int | None = None) -> dict:
+    repetitions = REPETITIONS if repetitions is None else repetitions
+    if repetitions < 1:
+        raise ValueError("每组查询的计时次数必须是正整数")
     documents = load_samples(dataset_path)
     if len(documents) < DOCUMENT_COUNT:
         raise ValueError("检索性能实验至少需要 10,000 条文献")
@@ -111,5 +114,6 @@ def run_benchmark(analyzer: TermAnalyzer, dataset_path: Path) -> dict:
             query.label(),
             lambda: scan_ids(scan_documents, terms, query.filters),
             lambda: candidate_ids(index, terms=terms, mode="exact", filters=query.filters),
+            repetitions,
         ))
     return {"document_count": len(index.documents), "index_build_ms": build_ms, "items": items}
