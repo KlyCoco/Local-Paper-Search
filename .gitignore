@@ -1,4 +1,7 @@
 /data/*
+!/data/generated/
+/data/generated/*
+!/data/generated/*.json
 !/data/files/
 /data/files/*
 !/data/files/.gitkeep
