@@ -7,6 +7,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from paper_search.api.related import create_related_router
 from paper_search.api.search import create_search_router
 from paper_search.services.documents import load_samples
 from paper_search.services.index import build_index
@@ -27,6 +28,7 @@ def create_app(sample: Path = DEFAULT_SAMPLE) -> FastAPI:
         expose_headers=["Content-Disposition"],
     )
     app.include_router(create_search_router(lambda: index), prefix="/api/v1")
+    app.include_router(create_related_router(lambda: index), prefix="/api/v1")
     return app
 
 
