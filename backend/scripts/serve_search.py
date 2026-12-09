@@ -14,13 +14,9 @@ from paper_search.services.documents import load_samples
 from paper_search.services.index import build_index
 from paper_search.services.terms import TermAnalyzer
 
-if __package__:
-    from .generate_mock_data import generate_papers
-else:
-    from generate_mock_data import generate_papers
-
 BACKEND = Path(__file__).resolve().parents[1]
 DEFAULT_SAMPLE = BACKEND / "tests/fixtures/papers_300.json"
+BENCHMARK_DATASET = BACKEND.parent / "data/generated/papers_10000.json"
 
 
 def create_app(sample: Path = DEFAULT_SAMPLE) -> FastAPI:
@@ -35,7 +31,7 @@ def create_app(sample: Path = DEFAULT_SAMPLE) -> FastAPI:
     )
     app.include_router(create_search_router(lambda: index), prefix="/api/v1")
     app.include_router(create_related_router(lambda: index), prefix="/api/v1")
-    app.include_router(create_benchmark_router(analyzer, generate_papers), prefix="/api/v1")
+    app.include_router(create_benchmark_router(analyzer, BENCHMARK_DATASET), prefix="/api/v1")
     return app
 
 

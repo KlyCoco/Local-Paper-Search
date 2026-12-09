@@ -1,17 +1,17 @@
-"""Compare full ID sets for exact queries on an isolated generated corpus."""
+"""Compare full ID sets for exact queries on the isolated benchmark corpus."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
-from .documents import Document
+from .documents import load_samples
 from .index import build_prepared_index, prepare_documents
 from .search import SearchFilters, candidate_ids
 from .terms import TermAnalyzer, normalize_key
 
 DOCUMENT_COUNT = 10_000
-SEED = 20261209
 REPETITIONS = 7
 
 
@@ -86,13 +86,11 @@ def _measure(label: str, scan: Callable[[], set[int]], lookup: Callable[[], set[
     return compare_result(label, scanned, indexed, median(scan_samples), median(index_samples))
 
 
-def run_benchmark(analyzer: TermAnalyzer, generate_records: Callable[[int, int], list[dict]]) -> dict:
-    raw_documents = generate_records(DOCUMENT_COUNT, SEED)
-    if len(raw_documents) < DOCUMENT_COUNT:
+def run_benchmark(analyzer: TermAnalyzer, dataset_path: Path) -> dict:
+    documents = load_samples(dataset_path)
+    if len(documents) < DOCUMENT_COUNT:
         raise ValueError("检索性能实验至少需要 10,000 条文献")
-    prepared = list(prepare_documents(
-        (Document.from_record(raw, sample=True) for raw in raw_documents), analyzer,
-    ))
+    prepared = list(prepare_documents(documents, analyzer))
     scan_documents = [
         ScanDocument(
             item.document.paper_id, frozenset(token.term for tokens in item.tokens for token in tokens),
