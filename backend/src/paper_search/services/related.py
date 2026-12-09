@@ -33,4 +33,5 @@ def related_papers(index: SearchIndex, paper_id: int, limit: int = 10) -> dict |
             {"source": paper_id, "target": node, "weight": len(neighbors[node]), "shared_keywords": neighbors[node]}
             for node in ordered
         ],
+        "center_keywords": list(keywords.values()),
     }

@@ -97,7 +97,7 @@ def _fragments(document: Document):
 
 def prepare_documents(documents: Iterable[Document], analyzer: TermAnalyzer):
     # Repeated original text shares token offsets during a build, including benchmark corpora.
-    tokenize = lru_cache(maxsize=4096)(analyzer.tokenize)
+    tokenize = lru_cache(maxsize=4096)(lambda text: analyzer.tokenize(text, include_subtokens=True))
     for document in documents:
         fragments = tuple(_fragments(document))
         yield PreparedDocument(document, fragments, tuple(tokenize(fragment.text) for fragment in fragments))

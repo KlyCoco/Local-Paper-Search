@@ -59,3 +59,14 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(self.analyzer.query_weights("好像是按词反查的", "fuzzy")["倒排索引"], 0.5)
         self.assertEqual(self.analyzer.query_weights("队列 FIFO", "fuzzy")["fifo"], 1.0)
         self.assertEqual(self.analyzer.query_weights("倒排索引", "fuzzy")["按词反查"], 0.5)
+
+    def test_document_subtokens_keep_english_phrase_and_hyphen_components(self):
+        source = "Understanding Explainable AI and SELF-CONSISTENCY"
+        tokens = self.analyzer.tokenize(source, include_subtokens=True)
+        terms_and_raw = [(token.term, source[token.start:token.end]) for token in tokens]
+        self.assertIn(("explainable ai", "Explainable AI"), terms_and_raw)
+        self.assertIn(("explainable", "Explainable"), terms_and_raw)
+        self.assertIn(("ai", "AI"), terms_and_raw)
+        self.assertIn(("self-consistency", "SELF-CONSISTENCY"), terms_and_raw)
+        self.assertIn(("self", "SELF"), terms_and_raw)
+        self.assertIn(("consistency", "CONSISTENCY"), terms_and_raw)

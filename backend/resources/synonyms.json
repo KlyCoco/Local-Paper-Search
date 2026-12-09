@@ -1,4 +1,23 @@
 {
   "倒排索引": ["按词反查", "倒排文件", "inverted index"],
-  "队列": ["排队", "先进先出", "FIFO"]
+  "队列": ["排队", "先进先出", "FIFO"],
+  "可解释人工智能": ["可解释AI", "explainable AI", "explainable artificial intelligence", "XAI"],
+  "可解释性": ["explainability", "interpretability"],
+  "混合智能": ["混合智能团队", "hybrid intelligence"],
+  "人机协作": ["人机协同", "人机团队", "human-AI", "human AI"],
+  "自一致性": ["自我一致性", "self-consistency", "self consistency"],
+  "思维链": ["思维链推理", "chain of thought", "chain-of-thought", "CoT"],
+  "大语言模型": ["语言模型", "大模型", "language model", "language models", "LLM", "LLMs"],
+  "下一词预测": ["下一个词预测", "next-token prediction", "next token prediction"],
+  "电子政务": ["数字政府", "electronic government", "e-government", "digital government", "EGOV"],
+  "安全关键": ["高风险场景", "safety-critical", "safety critical"],
+  "社会福利": ["social welfare"],
+  "机器学习": ["machine learning"],
+  "深度学习": ["deep learning"],
+  "自然语言处理": ["natural language processing", "NLP"],
+  "信息检索": ["information retrieval"],
+  "知识图谱": ["knowledge graph", "knowledge graphs"],
+  "强化学习": ["reinforcement learning"],
+  "推荐系统": ["recommender system", "recommender systems", "recommendation system", "recommendation systems"],
+  "提示工程": ["提示词", "prompt engineering", "prompting"]
 }

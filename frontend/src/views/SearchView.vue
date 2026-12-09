@@ -13,10 +13,32 @@
       v-model="draft"
       :loading="status === 'loading'"
       :has-year-error="errorState?.status === 422 && (errorState?.code?.includes('year') || /year|年份/i.test(errorState?.message || ''))"
+      :has-pending-changes="hasDraftChanges"
       @submit="handleSearchSubmit"
       @mode-change="handleModeChange"
       @reset="handleReset"
     />
+
+    <div
+      v-if="hasDraftChanges"
+      class="ps-search-view__pending"
+      role="status"
+      data-test="search-draft-pending"
+    >
+      <span>
+        输入框条件已修改但尚未提交，下方结果与导出仍对应：
+        <strong>{{ appliedQuery ? `查询“${appliedQuery}”` : '筛选浏览模式（空查询）' }}</strong>
+        · {{ appliedModeLabel }}。
+      </span>
+      <button
+        type="button"
+        class="ps-btn ps-btn--sm ps-btn--primary"
+        data-test="search-apply-pending"
+        @click="handleSearchSubmit"
+      >
+        按当前输入搜索
+      </button>
+    </div>
 
     <!-- Error state (422 validation or network/server failure with retry) -->
     <div
@@ -86,8 +108,21 @@
     <!-- Empty state -->
     <div v-else-if="status === 'empty'" class="ps-search-view__state ps-card" data-test="search-empty">
       <p class="ps-search-view__state-title">未找到匹配的文献</p>
+      <p class="ps-search-view__empty-meta" data-test="search-empty-summary">
+        <template v-if="appliedQuery">
+          查询：“{{ appliedQuery }}” · {{ appliedModeLabel }} · 命中 0 篇
+        </template>
+        <template v-else>
+          筛选浏览模式（未输入检索词） · {{ appliedModeLabel }} · 命中 0 篇
+        </template>
+      </p>
       <p class="ps-search-view__state-desc">
-        可以尝试切换为“模糊检索”、放宽年份范围，或清空部分筛选条件后重新搜索。
+        <template v-if="appliedQuery && applied.mode === 'exact'">
+          精确匹配要求全部查询词同时出现；可以尝试切换为“模糊检索”、简化检索词，或放宽筛选条件。
+        </template>
+        <template v-else>
+          可以尝试更换关键词、放宽年份范围，或清空部分筛选条件后重新搜索。
+        </template>
       </p>
       <button type="button" class="ps-btn ps-btn--sm" @click="handleResetAndSearch">
         清空筛选并浏览全部
@@ -99,9 +134,9 @@
       <div class="ps-search-view__toolbar">
         <span class="ps-search-view__count ps-tabular" data-test="search-total">
           共命中 <strong>{{ total }}</strong> 篇文献
-          <template v-if="applied.q"> · 查询：“{{ applied.q }}”</template>
-          <template v-else> · 筛选浏览模式</template>
-          · {{ applied.mode === 'exact' ? '精确匹配' : '模糊检索' }}
+          <template v-if="appliedQuery"> · 查询：“{{ appliedQuery }}”</template>
+          <template v-else> · 筛选浏览模式（未输入检索词）</template>
+          · {{ appliedModeLabel }}
         </span>
 
         <div class="ps-search-view__toolbar-actions">
@@ -157,7 +192,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import '../styles/search-tokens.css';
 import { isAbortError } from '../api/client.js';
 import {
@@ -229,14 +264,33 @@ const exportNotice = ref('');
 let activeController = null;
 let latestRequestSeq = 0;
 
+function trimField(value) {
+  if (value === null || value === undefined) return '';
+  return String(value).trim();
+}
+
+const appliedQuery = computed(() => trimField(applied.q));
+const appliedModeLabel = computed(() => (applied.mode === 'exact' ? '精确匹配' : '模糊检索'));
+const hasDraftChanges = computed(() => {
+  if (status.value === 'idle' || status.value === 'loading') return false;
+  return (
+    trimField(draft.value.q) !== trimField(applied.q) ||
+    draft.value.mode !== applied.mode ||
+    trimField(draft.value.keyword) !== trimField(applied.keyword) ||
+    trimField(draft.value.author) !== trimField(applied.author) ||
+    trimField(draft.value.year_from) !== trimField(applied.year_from) ||
+    trimField(draft.value.year_to) !== trimField(applied.year_to)
+  );
+});
+
 function syncAppliedFromDraft() {
   Object.assign(applied, {
-    q: draft.value.q,
+    q: trimField(draft.value.q),
     mode: draft.value.mode,
-    keyword: draft.value.keyword,
-    author: draft.value.author,
-    year_from: draft.value.year_from,
-    year_to: draft.value.year_to
+    keyword: trimField(draft.value.keyword),
+    author: trimField(draft.value.author),
+    year_from: trimField(draft.value.year_from),
+    year_to: trimField(draft.value.year_to)
   });
 }
 
@@ -455,6 +509,27 @@ defineExpose({
   margin: 0;
   font-size: 16px;
   font-weight: 600;
+}
+
+.ps-search-view__empty-meta {
+  margin: 8px 0 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ps-text);
+}
+
+.ps-search-view__pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--ps-primary-border);
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-primary-soft);
+  font-size: 13px;
+  color: var(--ps-text);
 }
 
 .ps-search-view__state-desc {

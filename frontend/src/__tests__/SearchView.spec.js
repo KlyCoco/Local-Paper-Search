@@ -317,4 +317,118 @@ describe('SearchView (Steps 1-3: states, highlight, location, race guard & full 
     expect(card.find('[data-test="result-snippet"]').exists()).toBe(false);
     expect(card.find('[data-test="result-score"]').text()).toBe('筛选匹配');
   });
+
+  it('submits explainable via click and Enter in exact/fuzzy modes, alerts pending draft, and exports current query', async () => {
+    const searchApi = vi.fn(async (params) => {
+      if (!params.q) {
+        return {
+          items: [
+            {
+              paper_id: 5,
+              title: 'Understanding Explainable AI',
+              authors: [],
+              year: null,
+              score: 0,
+              matched_terms: [],
+              snippet: '',
+              version: 1,
+              page: null,
+              location: null,
+              preview_url: null
+            }
+          ],
+          total: 1,
+          page: 1,
+          page_size: 20
+        };
+      }
+      if (params.q === '不存在的词') {
+        return { items: [], total: 0, page: 1, page_size: 20 };
+      }
+      return {
+        items: [
+          {
+            paper_id: 5,
+            title: 'Understanding Explainable AI',
+            authors: [],
+            year: null,
+            score: 4.73,
+            matched_terms: ['Explainable'],
+            snippet: 'Understanding Explainable AI in safety-critical contexts.',
+            version: 1,
+            page: 1,
+            location: { kind: 'pdf_page', number: 1 },
+            preview_url: '/api/v1/papers/5/versions/1/preview?page=1'
+          }
+        ],
+        total: 1,
+        page: 1,
+        page_size: 20
+      };
+    });
+    const exportApi = vi.fn().mockResolvedValue({ filename: 'search-results.csv', size: 128 });
+
+    const wrapper = mount(SearchView, {
+      props: { searchApi, exportApi, autoSearch: true },
+      attachTo: document.body
+    });
+    await flushPromises();
+
+    // 1. Initial auto-search with empty q -> browse mode
+    expect(searchApi).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: '', mode: 'fuzzy' }),
+      expect.any(Object)
+    );
+    expect(wrapper.find('[data-test="search-total"]').text()).toContain('筛选浏览模式（未输入检索词）');
+    expect(wrapper.find('[data-test="search-draft-pending"]').exists()).toBe(false);
+
+    // 2. Typing without submitting shows pending-draft notice; clicking already-active fuzzy button submits it
+    await wrapper.find('#ps-search-q').setValue('explainable');
+    expect(wrapper.find('[data-test="search-draft-pending"]').exists()).toBe(true);
+    await wrapper.find('[data-test="mode-fuzzy"]').trigger('click');
+    await flushPromises();
+    expect(searchApi).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: 'explainable', mode: 'fuzzy' }),
+      expect.any(Object)
+    );
+    expect(wrapper.find('[data-test="search-draft-pending"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="search-total"]').text()).toContain('查询：“explainable”');
+    expect(wrapper.find('[data-test="search-total"]').text()).toContain('模糊检索');
+
+    // 3. Switch to exact mode and submit via clicking submit button
+    await wrapper.find('[data-test="mode-exact"]').trigger('click');
+    await flushPromises();
+    await wrapper.find('[data-test="search-submit"]').trigger('click');
+    await flushPromises();
+    expect(searchApi).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: 'explainable', mode: 'exact' }),
+      expect.any(Object)
+    );
+    expect(wrapper.find('[data-test="search-total"]').text()).toContain('查询：“explainable”');
+    expect(wrapper.find('[data-test="search-total"]').text()).toContain('精确匹配');
+
+    // Export CSV uses current applied q and mode
+    await wrapper.find('[data-test="export-csv-btn"]').trigger('click');
+    await flushPromises();
+    expect(exportApi).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: 'explainable', mode: 'exact' })
+    );
+
+    // 4. Form submit (Enter key path) with non-matching query -> empty state clearly states query & mode
+    await wrapper.find('#ps-search-q').setValue('不存在的词');
+    await wrapper.find('form').trigger('submit');
+    await flushPromises();
+    expect(wrapper.find('[data-test="search-empty"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="search-empty-summary"]').text()).toContain('查询：“不存在的词”');
+    expect(wrapper.find('[data-test="search-empty-summary"]').text()).toContain('精确匹配');
+    expect(wrapper.find('[data-test="search-empty-summary"]').text()).toContain('命中 0 篇');
+
+    // 5. Whitespace-only query normalizes cleanly to empty browse mode
+    await wrapper.find('#ps-search-q').setValue('   ');
+    await wrapper.find('form').trigger('submit');
+    await flushPromises();
+    expect(wrapper.find('[data-test="search-total"]').text()).toContain('筛选浏览模式（未输入检索词）');
+
+    wrapper.unmount();
+  });
 });

@@ -88,3 +88,68 @@ class SearchServiceTests(unittest.TestCase):
         self.assertGreater(result["total"], 1)
         self.assertIn("倒排索引", result["items"][0]["matched_terms"])
         self.assertIsNone(result["items"][0]["location"])
+
+    def test_chinese_impression_queries_match_english_phrases_and_hyphens(self):
+        documents = [
+            Document(
+                1, 1,
+                "Understanding the Affordances and Constraints of Explainable AI in Safety-Critical Contexts",
+                segments=(Segment("Although the explainable artificial intelligence (XAI) paradigm offers transparency.", Location("pdf_page", 1)),),
+                has_preview=True,
+            ),
+            Document(
+                2, 1,
+                "From_human_teams_to_hybrid_intelligence_teams_iden",
+                segments=(Segment("From human teams to hybrid intelligence teams: identifying and evaluating collaboration.", Location("pdf_page", 1)),),
+                has_preview=True,
+            ),
+            Document(
+                3, 1,
+                "SELF-CONSISTENCY IMPROVES CHAIN OF THOUGHT",
+                segments=(Segment("Self-consistency improves chain-of-thought reasoning in language models.", Location("pdf_page", 1)),),
+                has_preview=True,
+            ),
+            Document(
+                4, 1,
+                "Roll the dice and look before you leap",
+                segments=(Segment("Going beyond the creative limits of next-token prediction.", Location("pdf_page", 1)),),
+                has_preview=True,
+            ),
+        ]
+
+        # Chinese impression -> English multi-word phrase & hyphenated term
+        xai = self.search(documents, text="可解释人工智能", mode="fuzzy")
+        self.assertEqual([item["paper_id"] for item in xai["items"]], [1])
+        self.assertGreater(xai["items"][0]["score"], 0)
+
+        hybrid = self.search(documents, text="混合智能", mode="fuzzy")
+        self.assertEqual([item["paper_id"] for item in hybrid["items"]], [2])
+        self.assertIn("hybrid intelligence", hybrid["items"][0]["matched_terms"])
+
+        natural = self.search(documents, text="我记得有篇讲混合智能团队的论文", mode="fuzzy")
+        self.assertEqual([item["paper_id"] for item in natural["items"]], [2])
+        self.assertGreater(natural["items"][0]["score"], 0)
+
+        self_cons = self.search(documents, text="自一致性", mode="fuzzy")
+        self.assertEqual([item["paper_id"] for item in self_cons["items"]], [3])
+        self.assertIn("Self-consistency", self_cons["items"][0]["matched_terms"])
+
+        # Same-term exact & fuzzy queries remain intact, including single-word sub-tokens of phrases/hyphens
+        for mode in ("exact", "fuzzy"):
+            with self.subTest(query="explainable", mode=mode):
+                res = self.search(documents, text="explainable", mode=mode)
+                self.assertEqual([item["paper_id"] for item in res["items"]], [1])
+            with self.subTest(query="self-consistency", mode=mode):
+                res = self.search(documents, text="self-consistency", mode=mode)
+                self.assertEqual([item["paper_id"] for item in res["items"]], [3])
+            with self.subTest(query="hybrid intelligence", mode=mode):
+                res = self.search(documents, text="hybrid intelligence", mode=mode)
+                self.assertEqual([item["paper_id"] for item in res["items"]], [2])
+
+        self.assertEqual([item["paper_id"] for item in self.search(documents, text="consistency", mode="exact")["items"]], [3])
+        self.assertEqual([item["paper_id"] for item in self.search(documents, text="safety", mode="exact")["items"]], [1])
+
+        # Unrelated queries must NOT return the entire library
+        self.assertEqual(self.search(documents, text="量子密码", mode="fuzzy")["total"], 0)
+        self.assertEqual(self.search(documents, text="我记得有篇讲量子密码的论文", mode="fuzzy")["total"], 0)
+        self.assertEqual(self.search(documents, text="nonexistent_term_xyz", mode="fuzzy")["total"], 0)

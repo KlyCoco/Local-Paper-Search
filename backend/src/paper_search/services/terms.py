@@ -10,11 +10,26 @@ from pathlib import Path
 import jieba
 
 ASCII_WORD = r"[a-z0-9]+(?:[._+-][a-z0-9]+)*"
+ASCII_PART = re.compile(r"[a-z0-9]+")
 HAN_RUN = r"[\u3400-\u4dbf\u4e00-\u9fff\U00020000-\U000323af]+"
 PLAIN_TOKEN = re.compile(f"{HAN_RUN}|{ASCII_WORD}|[^\\W_]", re.UNICODE)
 DOMAIN_TERMS = ("TF-IDF", "关键词共现", "同义词扩展", "查询延迟", "逐篇扫描")
-FILLERS = ("好像是", "好像讲过", "我记得", "帮我找一下", "好像", "那个")
-STOP_WORDS = frozenset({"的", "了", "是", "一个", "一下", "吗", "呢", "啊", "吧"})
+FILLERS = (
+    "好像是",
+    "好像讲过",
+    "我记得有篇",
+    "我记得有一篇",
+    "我记得",
+    "帮我找一下",
+    "帮我找",
+    "有一篇",
+    "有篇",
+    "讲的是",
+    "好像",
+    "那个",
+    "关于",
+)
+STOP_WORDS = frozenset({"的", "了", "是", "一个", "一下", "吗", "呢", "啊", "吧", "讲", "说", "有", "篇"})
 NORMAL_UNIT = re.compile(r"\s+|[^\S\r\n]|.", re.DOTALL)
 
 
@@ -96,13 +111,26 @@ class TermAnalyzer:
             cursor = match.end()
         yield from self._plain_spans(text, cursor, len(text))
 
-    def tokenize(self, text: str, *, fuzzy: bool = False) -> tuple[Token, ...]:
+    @staticmethod
+    def _subtokens(term: str, start: int, end: int):
+        parts = tuple(ASCII_PART.finditer(term))
+        if len(parts) < 2:
+            return
+        for part in parts:
+            if part[0] != term:
+                yield part[0], start + part.start(), start + part.end()
+
+    def tokenize(self, text: str, *, fuzzy: bool = False, include_subtokens: bool = False) -> tuple[Token, ...]:
         normalized, starts, ends = _normalized_with_offsets(text)
-        return tuple(
-            Token(term, starts[start], ends[end - 1])
-            for term, start, end in self._spans(normalized, fuzzy)
-            if not fuzzy or term not in STOP_WORDS
-        )
+        tokens = []
+        for term, start, end in self._spans(normalized, fuzzy):
+            if fuzzy and term in STOP_WORDS:
+                continue
+            tokens.append(Token(term, starts[start], ends[end - 1]))
+            if include_subtokens:
+                for sub_term, sub_start, sub_end in self._subtokens(term, start, end):
+                    tokens.append(Token(sub_term, starts[sub_start], ends[sub_end - 1]))
+        return tuple(tokens)
 
     def query_weights(self, text: str, mode: str) -> dict[str, float]:
         fuzzy = mode == "fuzzy"

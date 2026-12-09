@@ -131,6 +131,10 @@ const props = defineProps({
   hasYearError: {
     type: Boolean,
     default: false
+  },
+  hasPendingChanges: {
+    type: Boolean,
+    default: false
   }
 });
 
@@ -153,7 +157,12 @@ function updateField(key, value) {
 }
 
 function selectMode(mode) {
-  if (props.modelValue.mode === mode) return;
+  if (props.modelValue.mode === mode) {
+    if (props.hasPendingChanges) {
+      emit('submit');
+    }
+    return;
+  }
   const next = { ...props.modelValue, mode };
   emit('update:modelValue', next);
   emit('mode-change', mode);

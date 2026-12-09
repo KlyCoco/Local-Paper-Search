@@ -55,6 +55,39 @@ describe('RelatedPapers.vue', () => {
     expect(wrapper.text()).toContain('暂无与其他有效文献共享关键词的关联边');
   });
 
+  it('distinguishes empty state when center paper has no keywords vs has keywords without shared neighbors', async () => {
+    const fetchNoKeywords = vi.fn().mockResolvedValue({
+      nodes: [{ paper_id: 10, title: '未填关键词文献' }],
+      edges: [],
+      center_keywords: []
+    });
+    const wrapperA = mount(RelatedPapers, {
+      props: { paperId: 10, fetchRelated: fetchNoKeywords }
+    });
+    await flushPromises();
+
+    expect(wrapperA.find('[data-test="related-isolated"]').exists()).toBe(true);
+    expect(wrapperA.find('[data-test="related-empty-no-keywords"]').exists()).toBe(true);
+    expect(wrapperA.find('[data-test="related-empty-no-keywords"]').text()).toContain('这篇文献还没有关键词');
+    expect(wrapperA.find('[data-test="related-empty-no-shared"]').exists()).toBe(false);
+
+    const fetchNoShared = vi.fn().mockResolvedValue({
+      nodes: [{ paper_id: 11, title: '已有关键词但无邻居文献' }],
+      edges: [],
+      center_keywords: ['Explainable AI', 'XAI']
+    });
+    const wrapperB = mount(RelatedPapers, {
+      props: { paperId: 11, fetchRelated: fetchNoShared }
+    });
+    await flushPromises();
+
+    expect(wrapperB.find('[data-test="related-isolated"]').exists()).toBe(true);
+    expect(wrapperB.find('[data-test="related-empty-no-shared"]').exists()).toBe(true);
+    expect(wrapperB.find('[data-test="related-empty-no-shared"]').text()).toContain('Explainable AI、XAI');
+    expect(wrapperB.find('[data-test="related-empty-no-shared"]').text()).toContain('其他文献暂时没有相同关键词');
+    expect(wrapperB.find('[data-test="related-empty-no-keywords"]').exists()).toBe(false);
+  });
+
   it('renders 404 error message for unknown or trashed paper', async () => {
     const fetchRelated = vi.fn().mockRejectedValue(new ApiError(RELATED_FIXTURE_404_ERROR));
     const wrapper = mount(RelatedPapers, {

@@ -54,7 +54,21 @@
           <span class="ps-badge ps-badge--primary">中心文献 #{{ centerNode.paper_id }}</span>
           <strong>{{ centerNode.title }}</strong>
         </div>
-        <p class="ps-related__isolated-text">
+        <p
+          v-if="effectiveCenterKeywords !== null && effectiveCenterKeywords.length === 0"
+          class="ps-related__isolated-text"
+          data-test="related-empty-no-keywords"
+        >
+          这篇文献还没有关键词，暂时无法按共同关键词建立关联。点击上方“编辑元数据”补充关键词后，关联文献会自动更新。
+        </p>
+        <p
+          v-else-if="effectiveCenterKeywords !== null && effectiveCenterKeywords.length > 0"
+          class="ps-related__isolated-text"
+          data-test="related-empty-no-shared"
+        >
+          这篇文献已有关键词（{{ effectiveCenterKeywords.join('、') }}），但其他文献暂时没有相同关键词。
+        </p>
+        <p v-else class="ps-related__isolated-text">
           暂无与其他有效文献共享关键词的关联边。
         </p>
       </div>
@@ -232,6 +246,11 @@ const props = defineProps({
     type: Number,
     default: DEFAULT_RELATED_LIMIT
   },
+  /** Optional center paper keywords passed by host (falls back to response.center_keywords) */
+  keywords: {
+    type: Array,
+    default: null
+  },
   /** Injectable API fetcher; defaults to real GET /api/v1/papers/{paper_id}/related */
   fetchRelated: {
     type: Function,
@@ -244,7 +263,7 @@ const emit = defineEmits(['select-paper']);
 const limitOptions = [5, 10, 20, 50];
 const currentLimit = ref(clampLimit(props.limit));
 const status = ref('idle'); // 'idle' | 'loading' | 'loaded' | 'error'
-const graphData = ref({ nodes: [], edges: [] });
+const graphData = ref({ nodes: [], edges: [], center_keywords: null });
 const errorState = ref(null);
 const activeNeighborId = ref(null);
 
@@ -262,6 +281,18 @@ const centerNode = computed(() => {
   if (nodes.length === 0) return null;
   const targetId = Number(props.paperId);
   return nodes.find((n) => Number(n.paper_id) === targetId) || nodes[0];
+});
+
+const effectiveCenterKeywords = computed(() => {
+  const source = Array.isArray(props.keywords)
+    ? props.keywords
+    : Array.isArray(graphData.value?.center_keywords)
+      ? graphData.value.center_keywords
+      : null;
+  if (source === null) return null;
+  return source
+    .map((kw) => (typeof kw === 'string' ? kw.trim() : ''))
+    .filter(Boolean);
 });
 
 const neighborRows = computed(() => {
@@ -364,7 +395,8 @@ async function loadRelated() {
     }
     graphData.value = {
       nodes: Array.isArray(data?.nodes) ? data.nodes : [],
-      edges: Array.isArray(data?.edges) ? data.edges : []
+      edges: Array.isArray(data?.edges) ? data.edges : [],
+      center_keywords: Array.isArray(data?.center_keywords) ? data.center_keywords : null
     };
     status.value = 'loaded';
   } catch (err) {

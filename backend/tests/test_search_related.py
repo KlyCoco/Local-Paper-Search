@@ -23,9 +23,10 @@ class RelatedTests(unittest.TestCase):
         center = Document(1, 1, "中心", keywords=("队列", " FIFO ", "ＦＩＦＯ", ""))
         second = Document(2, 1, "乙", keywords=("FIFO", "队列"))
         lonely = Document(5, 1, "孤立", keywords=("先进先出",))
+        empty_kw = Document(6, 1, "无关键词文献")
         state = IndexState([
             center, second, Document(4, 1, "丁", keywords=("队列",)),
-            Document(3, 1, "丙", keywords=("FIFO",)), lonely,
+            Document(3, 1, "丙", keywords=("FIFO",)), lonely, empty_kw,
         ], self.analyzer)
         graph = related_papers(state.read_index(), 1)
         self.assertEqual([n["paper_id"] for n in graph["nodes"]], [1, 2, 3, 4])
@@ -34,9 +35,16 @@ class RelatedTests(unittest.TestCase):
             {"source": 1, "target": 3, "weight": 1, "shared_keywords": [" FIFO "]},
             {"source": 1, "target": 4, "weight": 1, "shared_keywords": ["队列"]},
         ])
+        self.assertEqual(graph["center_keywords"], ["队列", " FIFO "])
         self.assertEqual(related_papers(state.read_index(), 1, 1)["edges"], graph["edges"][:1])
-        self.assertEqual(related_papers(state.read_index(), 5),
-                         {"nodes": [{"paper_id": 5, "title": "孤立"}], "edges": []})
+        self.assertEqual(
+            related_papers(state.read_index(), 5),
+            {"nodes": [{"paper_id": 5, "title": "孤立"}], "edges": [], "center_keywords": ["先进先出"]},
+        )
+        self.assertEqual(
+            related_papers(state.read_index(), 6),
+            {"nodes": [{"paper_id": 6, "title": "无关键词文献"}], "edges": [], "center_keywords": []},
+        )
         self.assertIsNone(related_papers(state.read_index(), 9))
         altered = replace(second, keywords=("队列",))
         for change, weight in ((altered, 1), (None, None), (second, 2)):
