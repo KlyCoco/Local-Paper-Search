@@ -32,7 +32,11 @@ def create_search_router(read_index: Callable[[], SearchIndex]) -> APIRouter:
     def search_papers(query: Annotated[SearchQuery, Depends(search_query)]):
         return search(read_index(), query)
 
-    @router.get("/search/export", response_class=Response)
+    @router.get(
+        "/search/export",
+        response_class=Response,
+        responses={200: {"content": {"text/csv": {"schema": {"type": "string"}}}}},
+    )
     def export_papers(query: Annotated[SearchQuery, Depends(search_query)]):
         return Response(
             export_csv(read_index(), query),
