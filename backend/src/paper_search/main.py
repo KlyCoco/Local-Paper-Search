@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException
 from typing_extensions import TypedDict
 
 from paper_search.api.benchmarks import create_benchmark_router
+from paper_search.api.recommendations import create_recommendations_router
 from paper_search.api.related import create_related_router
 from paper_search.api.search import create_search_router
 from paper_search.api.stats import create_stats_router
@@ -190,6 +191,7 @@ def create_app(database: Database | None = None) -> FastAPI:
     api.include_router(create_search_router(read_search_index))
     api.include_router(create_related_router(read_search_index))
     api.include_router(create_stats_router(database))
+    api.include_router(create_recommendations_router(database))
     api.include_router(create_benchmark_router(analyzer, BENCHMARK_DATASET))
     app.include_router(api)
     return app

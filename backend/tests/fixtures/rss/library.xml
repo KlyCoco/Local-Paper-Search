@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>图书馆研究通讯</title>
+    <link>https://example.org/</link>
+    <description>固定验收订阅源</description>
+    <item>
+      <title>倒排索引的新方法</title>
+      <link>https://example.org/articles/indexing#first</link>
+      <description><![CDATA[检索方法包含 <strong>VECTOR SEARCH</strong>。]]></description>
+      <pubDate>Mon, 07 Dec 2026 16:00:00 +0800</pubDate>
+    </item>
+    <item>
+      <title>排序方法短讯</title>
+      <link>https://example.org/articles/ranking</link>
+      <description><![CDATA[介绍学习排序。]]></description>
+    </item>
+    <item>
+      <title>非匹配主题</title>
+      <link>https://example.org/articles/astronomy</link>
+      <description>介绍天文观测。</description>
+    </item>
+    <item>
+      <title>关于倒排索引</title>
+      <link>javascript:alert(1)</link>
+      <description>无效文章链接。</description>
+    </item>
+  </channel>
+</rss>

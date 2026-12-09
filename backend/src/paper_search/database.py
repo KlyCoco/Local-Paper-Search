@@ -58,6 +58,11 @@ CREATE TABLE IF NOT EXISTS text_segments (
     CHECK ((kind = 'record' AND page IS NULL)
         OR (kind != 'record' AND page IS NOT NULL AND page = location_number))
 );
+CREATE TABLE IF NOT EXISTS recommendation_cache (
+    cache_id INTEGER PRIMARY KEY CHECK (cache_id = 1),
+    updated_at TEXT NOT NULL,
+    items TEXT NOT NULL
+);
 """
 
 CURRENT_PAPERS = """
@@ -323,6 +328,27 @@ class Database:
             rows = connection.execute("SELECT title, authors, year, keywords, abstract FROM papers WHERE deleted_at IS NULL")
             return [Metadata(row["title"], tuple(json.loads(row["authors"])), row["year"],
                              tuple(json.loads(row["keywords"])), row["abstract"]) for row in rows]
+
+    @staticmethod
+    def recommendation_papers(connection: sqlite3.Connection) -> list[dict]:
+        rows = connection.execute(ACTIVE_PAPERS + "ORDER BY p.paper_id")
+        return [{"paper_id": row["paper_id"], "title": row["title"], "keywords": json.loads(row["keywords"])}
+                for row in rows]
+
+    @staticmethod
+    def recommendation_cache(connection: sqlite3.Connection) -> dict:
+        row = connection.execute("SELECT updated_at, items FROM recommendation_cache WHERE cache_id = 1").fetchone()
+        if row is None:
+            return {"updated_at": None, "items": []}
+        return {"updated_at": row["updated_at"], "items": json.loads(row["items"])}
+
+    @staticmethod
+    def save_recommendations(connection: sqlite3.Connection, updated_at: str, items: list[dict]) -> None:
+        connection.execute(
+            "INSERT INTO recommendation_cache (cache_id, updated_at, items) VALUES (1, ?, ?) "
+            "ON CONFLICT(cache_id) DO UPDATE SET updated_at = excluded.updated_at, items = excluded.items",
+            (updated_at, json.dumps(items, ensure_ascii=False)),
+        )
 
     def text_handoff(self, paper_id: int, version: int) -> dict:
         with self.connect() as connection:
