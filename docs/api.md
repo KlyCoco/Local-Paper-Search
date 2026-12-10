@@ -55,6 +55,7 @@
 | 方法与路径 | 请求或行为 | 成功响应 |
 | --- | --- | --- |
 | GET /papers | page、page_size；可选 q（标题、作者或文件名子串）和 kind（file 或 record） | 200，分页列出有效文献，每篇只显示当前版。`has_preview` 表示能否打开当前版本预览 |
+| GET /papers（统计下钻） | 可选 `keyword`、`related_keyword`、`author`、`year`、`file_type`。两个关键词参数按统计口径规范化并取交集，作者精确匹配，文件类型使用 `/stats` 返回的类型标签 | 200，复用文献列表分页和返回格式 |
 | GET /papers/{paper_id} | 详情；source_path 供用户核对删除目标 | 200，当前记录，附当前版本的 `text_segments` |
 | POST /papers/metadata/backfill | 可选 `paper_ids` 数组，可选 `external` 布尔值 | 200，按库内当前 PDF 快照批量补全，返回 `updated`、`unchanged`、`failed` 和逐项说明 |
 | POST /papers/batch/keywords | JSON 含 `paper_ids` 和 `keywords` | 向选中记录追加标签，保留原拼写、原顺序和其他字段。新增标签沿用手工元数据保护 |
@@ -163,10 +164,14 @@
 | 方法与路径 | 约定 |
 | --- | --- |
 | GET /papers/{paper_id}/related | 返回所选文献及有共同关键词的邻居。limit 默认 10，上限 50，按共同关键词数降序，同分按编号升序 |
-| GET /stats | 返回总量 `total`、文件类型分布 `file_types` 及下例三个数组。关键词和作者按数量降序，年份按升序；未知年份不参加年度趋势统计 |
+| GET /stats | 返回总量 `total`、文件类型分布 `file_types`、关键词共现 `keyword_network` 及下例三个数组。关键词和作者按数量降序，年份按升序；未知年份不参加年度趋势统计 |
 | GET /stats/export | 下载全部统计项，UTF-8 CSV 三列为 metric、label、count；metric 对应下例三个数组名 |
 
 关联图的 nodes 可直接作为节点，edges 中的 shared_keywords 可作为关联理由。没有邻居时仅返回中心节点和空边数组。
+
+统计共现网络从最常出现的 24 个关键词中选取共现次数最高的 60 条边及其端点。`keyword_network.nodes` 的元素与 `hot_keywords` 同形，`keyword_network.links` 的元素含 `source`、`target`（关键词）和 `count`（同时包含两词的有效文献数）。同一篇文献对每个词和每对词分别计一次。
+
+`keyword_sources` 以关键词为键，给出按来源分组的覆盖篇数，区分原文、自动提取、人工保存与来源未知。对于自动提取或来源未知的旧记录，统计可采用现有首页文本中明确标出的关键词栏。`intake_yearly` 按当前有效文献最早版本的创建年份计数，`yearly` 仍按发表年份计数。`topic_trend` 提供两个发表时段的关键词覆盖篇数和各时段总篇数，或返回样本不足及无显著变化的原因。
 
 ```json
 {

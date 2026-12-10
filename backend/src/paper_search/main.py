@@ -164,8 +164,10 @@ def create_app(database: Database | None = None) -> FastAPI:
 
     @api.get("/papers")
     def papers(page: PositivePage = 1, page_size: PageSize = 20, q: Annotated[str, Query(max_length=200)] = "",
-               kind: Literal["file", "record"] | None = None):
-        return database.list_papers(page, page_size, q, kind)
+               kind: Literal["file", "record"] | None = None, keyword: str | None = None, author: str | None = None,
+               year: int | None = None, file_type: str | None = None, related_keyword: str | None = None):
+        return database.list_papers(page, page_size, q, kind, keyword=keyword, author=author, year=year,
+                                    file_type=file_type, related_keyword=related_keyword)
 
     @api.post("/papers/metadata/backfill")
     def backfill_metadata(options: MetadataCompletion):

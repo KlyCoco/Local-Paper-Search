@@ -21,8 +21,8 @@ export function getSelectedFolder() {
   return requestJson('/folders/selected');
 }
 
-export function listPapers(query) {
-  return requestJson('/papers', { query });
+export function listPapers(query, options) {
+  return requestJson('/papers', { ...options, query });
 }
 
 export function listImports(page) {

@@ -11,8 +11,9 @@ from paper_search.errors import ImportFailure, LibraryError
 from paper_search.services.extraction import Extracted
 from paper_search.services.folders import canonical_path_key, folder_root
 from paper_search.services.metadata_enrichment import same_title, title_key, with_arxiv_metadata
+from paper_search.services.stats_keywords import statistics_keywords
 from paper_search.services.structured import FIELDS, Metadata, metadata_digest
-from paper_search.services.terms import keyword_labels
+from paper_search.services.terms import keyword_labels, normalize_keyword_key
 
 DEFAULT_DATABASE = Path(__file__).resolve().parents[3] / "data" / "library" / "library.sqlite3"
 
@@ -206,6 +207,13 @@ FROM papers p JOIN versions v ON v.paper_id = p.paper_id AND v.version = (
 )
 """
 ACTIVE_PAPERS = CURRENT_PAPERS + "WHERE p.deleted_at IS NULL\n"
+KEYWORD_PAGE = """COALESCE((SELECT s.text FROM text_segments s WHERE s.paper_id = p.paper_id
+    AND s.version = (SELECT MAX(version) FROM versions WHERE paper_id = p.paper_id)
+    AND s.page = 1 ORDER BY s.ordinal LIMIT 1), '')"""
+
+
+def paper_file_type(source_name: str) -> str:
+    return Path(source_name).suffix[1:].upper() or "未知"
 
 
 @dataclass(frozen=True)
@@ -712,7 +720,9 @@ class Database:
         self._write_metadata(connection, paper_id, Metadata(**{field: record[field] for field in FIELDS}, sources=updated_sources))
         return True
 
-    def list_papers(self, page: int, page_size: int, query: str = "", kind: str | None = None) -> dict:
+    def list_papers(self, page: int, page_size: int, query: str = "", kind: str | None = None, *,
+                    keyword: str | None = None, author: str | None = None, year: int | None = None,
+                    file_type: str | None = None, related_keyword: str | None = None) -> dict:
         condition = ""
         args = []
         if query.strip():
@@ -720,7 +730,25 @@ class Database:
             args.extend([query.strip().lower()] * 3)
         if kind:
             condition += " AND p.source_row IS NULL" if kind == "file" else " AND p.source_row IS NOT NULL"
+        if author is not None:
+            condition += " AND EXISTS (SELECT 1 FROM json_each(p.authors) WHERE value = ?)"
+            args.append(author)
+        if year is not None:
+            condition += " AND p.year = ?"
+            args.append(year)
         with self.connect() as connection:
+            if keyword is not None or related_keyword is not None:
+                def has_keywords(values, sources, page, first, second):
+                    terms = statistics_keywords(values, sources, page)[1]
+                    return (first is None or first in terms) and (second is None or second in terms)
+
+                connection.create_function("stats_has_keywords", 5, has_keywords, deterministic=True)
+                condition += f" AND stats_has_keywords(p.keywords, p.metadata_sources, {KEYWORD_PAGE}, ?, ?)"
+                args.extend(normalize_keyword_key(term) if term is not None else None for term in (keyword, related_keyword))
+            if file_type is not None:
+                connection.create_function("paper_file_type", 1, paper_file_type, deterministic=True)
+                condition += " AND paper_file_type(p.source_name) = ?"
+                args.append(file_type)
             total = connection.execute("SELECT COUNT(*) FROM papers p WHERE p.deleted_at IS NULL" + condition, args).fetchone()[0]
             rows = connection.execute(
                 ACTIVE_PAPERS + condition + " ORDER BY p.paper_id LIMIT ? OFFSET ?", (*args, page_size, (page - 1) * page_size),
@@ -882,13 +910,15 @@ class Database:
         with self.connect() as connection:
             return self._search_records(connection)
 
-    def stats_metadata(self) -> tuple[list[Metadata], list[str]]:
+    def stats_metadata(self):
         with self.connect() as connection:
-            rows = connection.execute("SELECT title, authors, year, keywords, source_name FROM papers "
-                                      "WHERE deleted_at IS NULL").fetchall()
-        return ([Metadata(row["title"], tuple(json.loads(row["authors"])), row["year"],
-                          tuple(json.loads(row["keywords"]))) for row in rows],
-                [Path(row["source_name"]).suffix[1:].upper() or "未知" for row in rows])
+            rows = connection.execute(f"SELECT p.*, {KEYWORD_PAGE} AS first_page, "
+                                      "(SELECT strftime('%Y', v.created_at) FROM versions v "
+                                      "WHERE v.paper_id = p.paper_id ORDER BY v.version LIMIT 1) AS intake_year FROM papers p "
+                                      "WHERE p.deleted_at IS NULL").fetchall()
+        return [(row["year"], set(json.loads(row["authors"])), paper_file_type(row["source_name"]), row["intake_year"],
+                 *statistics_keywords(row["keywords"], row["metadata_sources"], row["first_page"]))
+                for row in rows]
 
     @staticmethod
     def recommendation_papers(connection: sqlite3.Connection) -> list[dict]:
