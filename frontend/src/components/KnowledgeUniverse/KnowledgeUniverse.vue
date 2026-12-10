@@ -221,7 +221,7 @@ onBeforeUnmount(() => {
           <div><dt>当前节点</dt><dd>{{ snapshot.nodes.length.toLocaleString() }}</dd></div>
         </dl>
         <p v-if="!selected && !renderError" class="universe-interaction">
-          {{ activeLinks }} 条共现弧线<span>拖动旋转 · 滚轮缩放</span>
+          {{ activeLinks }} 条共现弧线<span>拖动星体/空白旋转 · 右键平移 · 滚轮缩放</span>
         </p>
       </footer>
       <p v-if="fullscreenError" class="universe-fullscreen-error" role="alert">{{ fullscreenError }}</p>

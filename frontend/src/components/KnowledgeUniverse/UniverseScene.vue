@@ -297,7 +297,7 @@ onMounted(async () => {
     graph.backgroundColor(colors.space)
       .showNavInfo(false)
       .numDimensions(3)
-      .enableNodeDrag(false)
+      .enableNodeDrag(true)
       .nodeLabel('')
       .linkLabel('')
       .nodeThreeObject(visuals.star)
@@ -376,7 +376,7 @@ defineExpose({ home, focus, focusCanvas: () => host?.focus({ preventScroll: true
 <template>
   <div class="universe-scene" @pointerleave="pointerLeave">
     <div ref="canvasHost" class="universe-canvas" tabindex="0" role="region"
-      aria-label="三维关键词图谱。拖动或按方向键旋转，滚轮或加减键缩放。"
+      aria-label="三维关键词图谱。拖动星体可调整位置，拖动空白处旋转，右键拖动平移，滚轮或加减键缩放。"
       @keydown="keyboard" @focus="manualInput" />
     <div v-if="!ready" class="universe-status" role="status">正在载入三维场景…</div>
     <div class="universe-labels" aria-label="可见关键词">
