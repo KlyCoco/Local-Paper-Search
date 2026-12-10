@@ -75,9 +75,10 @@
               <h2>研究热点词云</h2>
               <p>字号越大出现频次越高 · 点击关键词查看文献</p>
             </div>
-            <span class="stats-chip">{{ stats.hot_keywords.length }} 个关键词</span>
+            <span class="stats-chip">{{ cloudCountLabel }}</span>
           </header>
-          <KeywordCloud :keywords="cloudKeywords" @select="openDrilldown('keyword', $event.keyword)" />
+          <KeywordCloud :keywords="cloudKeywords" @select="openDrilldown('keyword', $event.keyword)"
+            @layout="onCloudLayout" />
         </section>
 
         <section class="stats-card stats-card--trend">
@@ -236,6 +237,7 @@ const exporting = ref(false);
 const downloadError = ref('');
 const selection = ref(null);
 const notice = ref('');
+const cloudPlaced = ref(null);
 let noticeTimer;
 const filterLabels = { keyword: '关键词', author: '作者', year: '年份', file_type: '文件类型' };
 
@@ -244,6 +246,13 @@ const maxAuthor = computed(() => Math.max(1, ...stats.value.authors.map((row) =>
 const cloudKeywords = computed(() => stats.value.hot_keywords.map(row => ({
   ...row, sources: stats.value.keyword_sources?.[row.keyword],
 })));
+const cloudCountLabel = computed(() => {
+  const total = stats.value.hot_keywords.length;
+  if (cloudPlaced.value !== null && cloudPlaced.value > 0 && cloudPlaced.value < total) {
+    return `已展示 ${cloudPlaced.value} / ${total} 个关键词`;
+  }
+  return `${total} 个关键词`;
+});
 const maxKeyword = computed(() => Math.max(1, ...stats.value.hot_keywords.map((row) => row.count)));
 const yearSpan = computed(() => {
   const years = stats.value.yearly.map((row) => Number(row.year)).filter(Number.isFinite);
@@ -258,6 +267,10 @@ const overview = computed(() => [
   { icon: ICONS.users, label: '关联作者', value: stats.value.authors.length, unit: '位', hint: '文献署名作者' },
   { icon: ICONS.calendar, label: '年份跨度', value: yearSpan.value.value, unit: yearSpan.value.unit, hint: yearSpan.value.hint }
 ]);
+
+function onCloudLayout({ placedCount }) {
+  cloudPlaced.value = placedCount;
+}
 
 function openDrilldown(field, value) {
   if (value === null || value === undefined || value === '') return;
