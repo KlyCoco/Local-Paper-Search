@@ -19,5 +19,11 @@
   "知识图谱": ["knowledge graph", "knowledge graphs"],
   "强化学习": ["reinforcement learning"],
   "推荐系统": ["recommender system", "recommender systems", "recommendation system", "recommendation systems"],
-  "提示工程": ["提示词", "prompt engineering", "prompting"]
+  "提示工程": ["提示词", "prompt engineering", "prompting"],
+  "图神经网络": ["图网络", "graph neural network", "graph neural networks", "GNN", "GNNs"],
+  "故障诊断": ["fault diagnosis"],
+  "加权图": ["weighted graph"],
+  "加权": ["weighted"],
+  "混合": ["hybrid"],
+  "图嵌入": ["graph embedding"]
 }

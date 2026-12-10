@@ -156,4 +156,51 @@ describe('RelatedPapers.vue', () => {
       title: '最新邻居 30'
     });
   });
+
+  it('synchronizes hover/focus state bidirectionally between SVG graph nodes and adjacent list rows', async () => {
+    const fetchRelated = vi.fn().mockResolvedValue(RELATED_FIXTURE_MULTI);
+    const wrapper = mount(RelatedPapers, {
+      props: { paperId: 17, limit: 10, fetchRelated }
+    });
+    await flushPromises();
+
+    const node21 = wrapper.find('[data-test="graph-node-21"]');
+    const node3 = wrapper.find('[data-test="graph-node-3"]');
+    const row21 = wrapper.find('[data-test="related-list"] li[data-paper-id="21"]');
+    const row3 = wrapper.find('[data-test="related-list"] li[data-paper-id="3"]');
+    const edges = wrapper.findAll('[data-test="graph-edge"]');
+
+    // Hovering a graph node highlights the node, its edge, dims siblings, shows tooltip, and syncs list row
+    await node21.trigger('mouseenter');
+    expect(node21.classes()).toContain('is-active');
+    expect(node3.classes()).toContain('is-dimmed');
+    expect(edges[0].classes()).toContain('is-active');
+    expect(edges[1].classes()).toContain('is-dimmed');
+    expect(row21.classes()).toContain('is-active');
+    expect(row3.classes()).not.toContain('is-active');
+    expect(wrapper.find('[data-test="graph-hover-tooltip"]').text()).toContain('倒排表基础与查询优化');
+    expect(wrapper.find('[data-test="related-hover-bar"]').text()).toContain('信息检索、倒排索引');
+
+    // Leaving graph node clears highlight and dimming
+    await node21.trigger('mouseleave');
+    expect(node21.classes()).not.toContain('is-active');
+    expect(node3.classes()).not.toContain('is-dimmed');
+    expect(row21.classes()).not.toContain('is-active');
+    expect(wrapper.find('[data-test="graph-hover-tooltip"]').exists()).toBe(false);
+
+    // Hovering a list row highlights the corresponding graph node, edge, and tooltip
+    await row3.trigger('mouseenter');
+    expect(row3.classes()).toContain('is-active');
+    expect(node3.classes()).toContain('is-active');
+    expect(node21.classes()).toContain('is-dimmed');
+    expect(wrapper.find('[data-test="graph-hover-tooltip"]').text()).toContain('机构知识库中的同义词扩展评估');
+
+    // Keyboard focus on a graph node also syncs list row
+    await row3.trigger('mouseleave');
+    await node21.trigger('focus');
+    expect(node21.classes()).toContain('is-active');
+    expect(row21.classes()).toContain('is-active');
+    await node21.trigger('blur');
+    expect(row21.classes()).not.toContain('is-active');
+  });
 });
