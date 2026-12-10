@@ -178,7 +178,8 @@ describe('RelatedPapers.vue', () => {
     expect(edges[1].classes()).toContain('is-dimmed');
     expect(row21.classes()).toContain('is-active');
     expect(row3.classes()).not.toContain('is-active');
-    expect(wrapper.find('[data-test="graph-hover-tooltip"]').text()).toContain('倒排表基础与查询优化');
+    expect(wrapper.find('[data-test="graph-hover-tooltip"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="related-hover-bar"]').text()).toContain('倒排表基础与查询优化');
     expect(wrapper.find('[data-test="related-hover-bar"]').text()).toContain('信息检索、倒排索引');
 
     // Leaving graph node clears highlight and dimming
@@ -193,7 +194,8 @@ describe('RelatedPapers.vue', () => {
     expect(row3.classes()).toContain('is-active');
     expect(node3.classes()).toContain('is-active');
     expect(node21.classes()).toContain('is-dimmed');
-    expect(wrapper.find('[data-test="graph-hover-tooltip"]').text()).toContain('机构知识库中的同义词扩展评估');
+    expect(wrapper.find('[data-test="graph-hover-tooltip"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="related-hover-bar"]').text()).toContain('机构知识库中的同义词扩展评估');
 
     // Keyboard focus on a graph node also syncs list row
     await row3.trigger('mouseleave');

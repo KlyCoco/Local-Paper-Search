@@ -5,7 +5,7 @@
         <h2 id="preview-heading">{{ reader.kind ? '命中预览' : '原文阅读' }}</h2>
         <p>V{{ reader.version }} · {{ reader.position }} / 共 {{ reader.pageCount }} 页</p>
       </div>
-      <RouterLink class="ps-btn" :to="{ name: 'paper', params: { paperId: $route.params.paperId } }">关闭预览</RouterLink>
+      <RouterLink class="ps-btn" :to="{ name: 'paper', params: { paperId: $route.params.paperId } }">关闭阅读器</RouterLink>
     </header>
     <div class="library-reader-toolbar">
       <div class="library-actions" role="group" aria-label="原文翻页">

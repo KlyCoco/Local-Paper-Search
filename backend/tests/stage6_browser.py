@@ -111,7 +111,7 @@ def check_reader(page, paper_id, version):
     open_page(following, 2)
     expect(following).to_be_disabled()
     open_page(previous, 1)
-    page.get_by_role("link", name="关闭预览").click()
+    page.get_by_role("link", name="关闭阅读器").click()
     expect(page.get_by_role("heading", name="原文阅读")).to_have_count(0)
 
 

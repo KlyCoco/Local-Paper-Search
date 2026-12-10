@@ -80,6 +80,10 @@
             ref="stageRef"
             class="ps-related__graph-stage"
             :class="{ 'is-dragging': isDragging }"
+            @mouseenter="isStageHovered = true"
+            @mouseleave="isStageHovered = false"
+            @focusin="isStageFocused = true"
+            @focusout="handleStageFocusOut"
             @pointerdown="handleStagePointerDown"
             @wheel.prevent="handleStageWheel"
             @dblclick="resetCameraView"
@@ -88,7 +92,7 @@
             <div class="ps-nexus-topbar">
               <div class="ps-nexus-glass ps-nexus-brand" aria-hidden="true">
                 <span class="ps-nexus-brand__dot" />
-                <span class="ps-nexus-mono ps-nexus-brand__title">NEXUS // 边权关联图谱</span>
+                <span class="ps-nexus-mono ps-nexus-brand__title">关联图谱</span>
                 <span class="ps-nexus-mono ps-nexus-brand__stats ps-tabular">
                   {{ neighborRows.length + 1 }} 节点 · {{ neighborRows.length }} 条边
                 </span>
@@ -328,7 +332,7 @@
                   top: `${projectedScene.center.pctY}%`
                 }"
               >
-                {{ truncateTitle(centerNode.title, 18) }}
+                {{ labelMode === 'all' ? truncateTitle(centerNode.title, 18) : '本文献' }}
               </div>
 
               <!-- Neighbor projected labels (shown on hover/focus by default, or all when toggled) -->
@@ -349,58 +353,10 @@
                 </div>
               </template>
             </div>
-
-            <!-- Floating HUD Glass Hover Tooltip (mirrors nexus_3d.html #hover-tooltip; syncs with both graph and list) -->
-            <div
-              v-if="activeGraphItem"
-              class="ps-nexus-glass ps-graph-tooltip"
-              :style="activeTooltipStyle"
-              role="status"
-              aria-live="polite"
-              data-test="graph-hover-tooltip"
-            >
-              <div class="ps-graph-tooltip__head">
-                <span
-                  class="ps-graph-tooltip__dot"
-                  :style="{
-                    backgroundColor: activeGraphItem.color.hex,
-                    boxShadow: `0 0 8px ${activeGraphItem.color.hex}`
-                  }"
-                />
-                <strong class="ps-graph-tooltip__title">{{ activeGraphItem.node.title }}</strong>
-              </div>
-              <div class="ps-graph-tooltip__meta ps-nexus-mono ps-tabular">
-                <span :style="{ color: activeGraphItem.color.hex }">
-                  边权: {{ activeGraphItem.edge.weight }}
-                </span>
-                <span class="ps-graph-tooltip__sep">·</span>
-                <span>#{{ activeGraphItem.node.paper_id }}</span>
-                <span class="ps-graph-tooltip__sep">·</span>
-                <span>连向主文献</span>
-              </div>
-              <div
-                v-if="activeGraphItem.edge.shared_keywords.length > 0"
-                class="ps-graph-tooltip__kws"
-              >
-                <span
-                  v-for="kw in activeGraphItem.edge.shared_keywords.slice(0, 6)"
-                  :key="kw"
-                  class="ps-graph-tooltip__kw"
-                >
-                  {{ kw }}
-                </span>
-                <span
-                  v-if="activeGraphItem.edge.shared_keywords.length > 6"
-                  class="ps-graph-tooltip__kw ps-graph-tooltip__kw--more"
-                >
-                  +{{ activeGraphItem.edge.shared_keywords.length - 6 }}
-                </span>
-              </div>
-            </div>
           </div>
 
           <!-- Bottom Legend & Synchronized Hover Bar (mirrors nexus_3d.html footer HUD) -->
-          <div class="ps-related__hover-bar" data-test="related-hover-bar">
+          <div class="ps-related__hover-bar" role="status" aria-live="polite" data-test="related-hover-bar">
             <template v-if="activeGraphItem">
               <span
                 class="ps-hover-dot"
@@ -431,7 +387,7 @@
               <div class="ps-graph-legend">
                 <span class="ps-graph-legend__root">
                   <span class="ps-graph-legend__root-dot" />
-                  主节点（唯一）
+                  本篇文献
                 </span>
                 <span class="ps-graph-legend__divider" aria-hidden="true" />
                 <span class="ps-graph-legend__spectrum">
@@ -490,7 +446,7 @@
 
             <button
               type="button"
-              class="ps-btn ps-btn--sm"
+              class="ps-btn ps-btn--sm ps-related__row-action"
               @click="selectPaper(row.node)"
             >
               查看详情
@@ -692,6 +648,14 @@ const activeNeighborId = ref(null);
 const labelMode = ref('hover'); // 'hover' | 'all'
 const stageRef = ref(null);
 const isDragging = ref(false);
+const isStageHovered = ref(false);
+const isStageFocused = ref(false);
+
+function handleStageFocusOut(event) {
+  if (!stageRef.value || !event.relatedTarget || !stageRef.value.contains(event.relatedTarget)) {
+    isStageFocused.value = false;
+  }
+}
 
 // Live 3D spherical orbit camera & animation clock state
 const renderClock = ref(0);
@@ -990,10 +954,9 @@ function startAnimationLoop() {
     const dt = Math.min((ts - lastFrameTs) / 1000, 0.05);
     lastFrameTs = ts;
 
-    if (!isDragging.value) {
-      // Slow gentle auto-rotation (slows further while inspecting a node for effortless clicking)
-      const rotateSpeed = activeNeighborId.value !== null ? 0.015 : 0.065;
-      desiredSpherical.theta += dt * rotateSpeed;
+    if (!isDragging.value && !isStageHovered.value && !isStageFocused.value && activeNeighborId.value === null) {
+      // Slow gentle auto-rotation; pauses on mouse hover or keyboard focus
+      desiredSpherical.theta += dt * 0.065;
     }
 
     const curr = spherical.value;
@@ -1503,15 +1466,17 @@ defineExpose({ loadRelated });
 
 .ps-related__hover-bar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px 10px;
-  padding: 9px 12px;
+  height: 44px;
+  padding: 0 12px;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(8, 11, 16, 0.86);
   font-size: 11.5px;
   color: #9ca3af;
-  min-height: 40px;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .ps-hover-dot {
@@ -1524,27 +1489,41 @@ defineExpose({ loadRelated });
 .ps-hover-title {
   color: #ffffff;
   font-weight: 500;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ps-hover-weight {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   padding: 1px 7px;
   border-radius: 4px;
   border: 1px solid transparent;
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .ps-related__hover-kw {
   color: #d1d5db;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ps-graph-legend {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .ps-graph-legend__root {
@@ -1604,6 +1583,9 @@ defineExpose({ loadRelated });
   font-size: 10.5px;
   color: #9ca3af;
   margin-left: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ps-related__list {
@@ -1634,6 +1616,7 @@ defineExpose({ loadRelated });
 
 .ps-related__row-main {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 5px;
   min-width: 0;
@@ -1648,6 +1631,16 @@ defineExpose({ loadRelated });
   font-weight: 600;
   color: var(--ps-primary);
   cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.ps-related__row-action {
+  flex: 0 0 auto;
+  align-self: center;
+  min-width: 76px;
+  height: 30px;
+  padding: 0 12px;
+  white-space: nowrap;
 }
 
 .ps-related__row-title:hover {
@@ -1671,6 +1664,24 @@ defineExpose({ loadRelated });
 @media (max-width: 820px) {
   .ps-related__layout {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .ps-related__hover-bar {
+    height: 64px;
+    flex-wrap: wrap;
+    align-content: center;
+    padding: 6px 12px;
+    gap: 4px 8px;
+  }
+
+  .ps-graph-legend {
+    flex-wrap: wrap;
+  }
+
+  .ps-hover-title {
+    max-width: 100%;
   }
 }
 </style>

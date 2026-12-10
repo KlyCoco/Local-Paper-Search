@@ -104,7 +104,7 @@ def exercise(page, pid, other, versions):
     delay_pages.add(1)
     jump(1)
     old = wait_held()
-    page.get_by_role("link", name="预览 V1 原件").click()
+    page.get_by_role("link", name="打开阅读器，V1").click()
     shown(1, v=1)
     expect(slider).to_have_attribute("max", "2")
     old.fulfill(response=page.request.get(old.request.url))

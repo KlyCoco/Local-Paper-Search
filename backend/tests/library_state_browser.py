@@ -38,7 +38,7 @@ def verify_index_and_versions(page, paper_id, first, second):
     page.get_by_role("link", name="预览原文", exact=True).click()
     wait_for_preview(page, f"/api/v1/papers/{paper_id}/versions/2/preview?page=1")
     expect(page.get_by_role("heading", name="版本记录")).to_be_visible()
-    page.get_by_role("link", name="预览 V1 原件", exact=True).click()
+    page.get_by_role("link", name="打开阅读器，V1", exact=True).click()
     wait_for_preview(page, f"/api/v1/papers/{paper_id}/versions/1/preview?page=1")
     for version, data in ((1, first), (2, second)):
         snapshot = page.request.get(f"/api/v1/papers/{paper_id}/versions/{version}/file")
