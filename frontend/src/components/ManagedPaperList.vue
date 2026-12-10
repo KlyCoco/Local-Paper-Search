@@ -1,74 +1,141 @@
 <template>
-  <div class="library-actions">
-    <span role="status">第 {{ papers.page }} 页 · 已选 {{ targets.length }} / {{ papers.items.length }} 篇</span>
-    <button class="ps-btn" :disabled="busy || !papers.items.length" @click="selected = papers.items.map(p => p.paper_id)">全选当前页</button>
-    <button class="ps-btn" :disabled="busy || !targets.length" @click="selected = []">取消选择</button>
+  <div class="lw-list-meta">
+    <span>
+      第 <strong>{{ papers.page }}</strong> 页
+      <span class="lw-dot">·</span>
+      已选 <strong>{{ targets.length }}</strong> / {{ papers.items.length }} 篇
+    </span>
+    <span class="lw-inline-actions">
+      <button class="lw-btn lw-btn--ghost lw-btn--sm" :disabled="busy || !papers.items.length"
+              @click="selected = papers.items.map(p => p.paper_id)">全选当前页</button>
+      <button class="lw-btn lw-btn--ghost lw-btn--sm" :disabled="busy || !targets.length" @click="selected = []">取消选择</button>
+    </span>
   </div>
-  <p class="library-muted">仅操作当前页勾选的文献。翻页或重新筛选会清空选择。</p>
-  <div class="library-actions">
-    <label class="library-field">追加标签<input v-model="tagText" placeholder="多个标签用分号分隔" :disabled="busy"></label>
-    <button class="ps-btn" :disabled="busy || !targets.length || !tags.length" @click="start('tags')">批量追加标签</button>
-    <button class="ps-btn" :disabled="busy || !targets.length" @click="start('trash')">批量移入回收站</button>
+
+  <div v-if="!papers.items.length" class="lw-empty" style="margin: 12px">
+    <span class="lw-empty__icon"><LwIcon name="database" :size="19" /></span>
+    <strong>没有符合条件的已入库文献</strong>
+    <p>调整左侧分类、搜索关键词，或通过「导入文献」添加原件。</p>
   </div>
-  <section v-if="pending" class="batch-panel" aria-label="确认批量回收">
-    <h3>确认回收 {{ pending.papers.length }} 篇文献？</h3>
-    <p>文件型文献若仍有其他有效记录引用，磁盘原件会保留。最后一个引用被回收时，系统核对版本和内容，再将原件移入 Windows 回收站。版本或原件冲突的文献将保留。</p>
-    <ul><li v-for="paper in pending.papers" :key="paper.paper_id">
-      #{{ paper.paper_id }} {{ paper.title }} · V{{ paper.version }} ·
-      {{ paper.file_url ? '按共享状态核对原件' : '仅回收库内记录，保留源文件' }} · {{ paper.source_path || paper.source_name }}
-    </li></ul>
-    <div class="library-actions">
-      <button class="ps-btn" :disabled="busy" @click="pending = null">取消回收</button>
-      <button class="ps-btn ps-btn--primary" :disabled="busy" @click="execute(pending)">确认移入回收站</button>
+
+  <div v-else class="lw-rows">
+    <div
+      v-for="paper in papers.items"
+      :key="paper.paper_id"
+      class="lw-row"
+      :class="{ 'is-open': paper.paper_id === selectedId }"
+    >
+      <div class="lw-row__check">
+        <input
+          v-model="selected"
+          type="checkbox"
+          :value="paper.paper_id"
+          :disabled="busy"
+          :aria-label="`选择文献 ${paper.title}`"
+        >
+      </div>
+      <button type="button" class="lw-row__main" @click="$emit('open', paper)">
+        <span class="lw-file-icon" :data-type="fileType(paper)">
+          <LwIcon name="file-text" :size="15" />
+        </span>
+        <span class="lw-row__body">
+          <span class="lw-row__title" :title="paper.title">{{ paper.title }}</span>
+          <span class="lw-row__meta">
+            <span class="lw-row__authors" :title="paper.authors?.join('、') || '作者未知'">
+              {{ authorsLabel(paper) }}
+            </span>
+            <template v-if="paper.year"><span class="lw-dot">·</span><span>{{ paper.year }}</span></template>
+            <template v-if="paper.page_count"><span class="lw-dot">·</span><span>{{ paper.page_count }} 页</span></template>
+          </span>
+          <span v-if="paper.keywords?.length" class="lw-row__tags">
+            <span v-for="keyword in paper.keywords.slice(0, 3)" :key="keyword" class="lw-chip lw-chip--muted" :title="keyword">{{ keyword }}</span>
+            <span v-if="paper.keywords.length > 3" class="lw-chip lw-chip--muted">+{{ paper.keywords.length - 3 }}</span>
+          </span>
+        </span>
+      </button>
+      <div class="lw-row__side">
+        <span class="lw-badge lw-badge--neutral">V{{ paper.version }}</span>
+        <RouterLink
+          v-if="paper.has_preview"
+          class="lw-row__quick"
+          :to="paperRoute(paper.paper_id, paper.version)"
+          :aria-label="`预览 ${paper.title}`"
+          title="预览原文"
+        ><LwIcon name="eye" :size="15" /></RouterLink>
+        <RouterLink
+          class="lw-row__quick lw-row__quick--text"
+          :to="paperRoute(paper.paper_id)"
+          title="打开完整详情"
+        >详情</RouterLink>
+      </div>
     </div>
-  </section>
-  <section v-if="outcomes.length" class="batch-panel" aria-label="逐篇操作结果">
-    <h3>{{ lastBatch.kind === 'trash' ? '回收结果' : '标签追加结果' }}</h3>
-    <p role="status">{{ summary }}</p>
-    <ul><li v-for="row in outcomes" :key="row.paper.paper_id">
-      #{{ row.paper.paper_id }} {{ row.paper.title }} · {{ labels[row.status] }} · {{ row.message }}
-      <button v-if="['failed', 'unknown'].includes(row.status)"
-              class="ps-btn ps-btn--sm" :disabled="busy" @click="retry(row.paper)">重试此篇</button>
-    </li></ul>
-  </section>
-  <p v-if="!papers.items.length" class="library-muted">没有符合条件的已入库文献。</p>
-  <div v-if="papers.items.length" class="library-table-scroll">
-    <table class="library-table paper-list">
-      <colgroup><col class="paper-select-col"><col><col class="paper-version-col"><col class="paper-actions-col"></colgroup>
-      <thead><tr><th scope="col">选择</th><th scope="col">文献</th><th scope="col">当前版本</th><th scope="col">操作</th></tr></thead>
-      <tbody>
-        <tr v-for="paper in papers.items" :key="paper.paper_id">
-          <td><input v-model="selected" type="checkbox" :value="paper.paper_id" :disabled="busy"
-                     :aria-label="'选择文献 ' + paper.title + ' #' + paper.paper_id"></td>
-          <th scope="row">
-            {{ paper.title }}
-            <p v-if="paper.keywords?.length" class="paper-tags">{{ paper.keywords.join(' · ') }}</p>
-            <p v-if="paper.authors.length" class="library-muted paper-authors">
-              {{ paper.authors.slice(0, 3).join('、') }}{{ paper.authors.length > 3 ? ' 等...' : '' }}
-            </p>
-          </th>
-          <td class="paper-version">V{{ paper.version }}<span class="library-muted"> · 共 {{ paper.version_count }} 版</span></td>
-          <td>
-            <div class="paper-actions">
-              <RouterLink class="ps-btn ps-btn--sm" :to="paperRoute(paper.paper_id)">详情与版本</RouterLink>
-              <RouterLink v-if="paper.has_preview" class="ps-btn ps-btn--sm" :to="paperRoute(paper.paper_id, paper.version)">预览原文</RouterLink>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
   </div>
+
+  <div v-if="targets.length" class="lw-batch" role="toolbar" aria-label="批量操作">
+    <span class="lw-batch__count"><LwIcon name="check-circle" :size="15" />已选 {{ targets.length }} 篇</span>
+    <input
+      v-model="tagText"
+      class="lw-input"
+      placeholder="追加标签，分号分隔"
+      :disabled="busy"
+      aria-label="批量追加的标签"
+    >
+    <button class="lw-btn lw-btn--soft lw-btn--sm" :disabled="busy || !tags.length" @click="start('tags')">批量追加标签</button>
+    <span class="lw-batch__spacer" />
+    <button class="lw-btn lw-btn--danger lw-btn--sm" :disabled="busy" @click="start('trash')">批量移入回收站</button>
+    <button class="lw-btn lw-btn--ghost lw-btn--sm" :disabled="busy" @click="selected = []">取消</button>
+  </div>
+
+  <section v-if="outcomes.length" class="lw-batch-result" aria-label="逐篇操作结果">
+    <h3>{{ lastBatch?.kind === 'trash' ? '回收结果' : '标签追加结果' }}</h3>
+    <p style="margin: 0" role="status">{{ summary }}</p>
+    <ul>
+      <li v-for="row in outcomes" :key="row.paper.paper_id">
+        <span class="lw-badge" :class="statusClass(row.status)">{{ labels[row.status] }}</span>
+        #{{ row.paper.paper_id }} {{ row.paper.title }} · {{ row.message }}
+        <button
+          v-if="['failed', 'unknown'].includes(row.status)"
+          class="lw-btn lw-btn--ghost lw-btn--sm"
+          :disabled="busy"
+          @click="retry(row.paper)"
+        >重试此篇</button>
+      </li>
+    </ul>
+  </section>
+
+  <dialog ref="confirmDialog" class="lw lw-confirm-dialog" aria-labelledby="lw-batch-trash-heading">
+    <div v-if="pending" class="lw-confirm-dialog__body" style="color: var(--lw-ink); font-family: var(--ps-font-sans)">
+      <h2 id="lw-batch-trash-heading">确认回收 {{ pending.papers.length }} 篇文献？</h2>
+      <p>文件型文献若仍有其他有效记录引用，磁盘原件会保留。最后一个引用被回收时，系统核对版本和内容，再将原件移入 Windows 回收站。版本或原件冲突的文献将保留。</p>
+      <ul style="margin: 0; padding-left: 18px; max-height: 220px; overflow-y: auto; font-size: 12.5px; color: var(--lw-ink-2)">
+        <li v-for="paper in pending.papers" :key="paper.paper_id" style="margin-block: 4px">
+          #{{ paper.paper_id }} {{ paper.title }} · V{{ paper.version }} ·
+          {{ paper.file_url ? '按共享状态核对原件' : '仅回收库内记录，保留源文件' }} · {{ paper.source_path || paper.source_name }}
+        </li>
+      </ul>
+      <div class="lw-confirm-dialog__actions">
+        <button class="lw-btn" :disabled="busy" @click="closePending">取消回收</button>
+        <button class="lw-btn lw-btn--fill-danger" :disabled="busy" @click="execute(pending)">确认移入回收站</button>
+      </div>
+    </div>
+  </dialog>
 </template>
 
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { batchAppendKeywords, batchTrashPapers } from '../api/library.js';
+import LwIcon from './library/LwIcon.vue';
 
 const props = defineProps({
-  papers: { type: Object, required: true }, busy: Boolean,
-  paperRoute: { type: Function, required: true }, run: { type: Function, required: true },
-  refresh: { type: Function, required: true }
+  papers: { type: Object, required: true },
+  busy: Boolean,
+  paperRoute: { type: Function, required: true },
+  run: { type: Function, required: true },
+  refresh: { type: Function, required: true },
+  selectedId: { type: Number, default: null }
 });
+const emit = defineEmits(['open', 'selection-change']);
+
 const selected = ref([]);
 const tagText = ref('');
 const tags = computed(() => tagText.value.split(/[;；]/).map(tag => tag.trim()).filter(Boolean));
@@ -76,30 +143,69 @@ const targets = computed(() => props.papers.items.filter(paper => selected.value
 const pending = ref(null);
 const outcomes = ref([]);
 const lastBatch = ref(null);
+const confirmDialog = ref(null);
 const labels = { success: '成功', skipped: '跳过', failed: '失败', unknown: '待核实' };
 const summary = computed(() => Object.entries(labels)
   .map(([status, label]) => [label, outcomes.value.filter(row => row.status === status).length])
   .filter(([label, count]) => label !== labels.unknown || count)
   .map(([label, count]) => label + ' ' + count).join(' · '));
 
-watch(() => props.papers, () => { selected.value = []; });
-watch(selected, () => { pending.value = null; });
+watch(() => props.papers, () => {
+  selected.value = [];
+  pending.value = null;
+  closePending();
+}, { deep: false });
+watch(selected, (value) => {
+  pending.value = null;
+  emit('selection-change', [...value]);
+});
+
+function fileType(paper) {
+  const name = paper.source_name || '';
+  const index = name.lastIndexOf('.');
+  return index > -1 ? name.slice(index + 1).toLowerCase() : 'record';
+}
+
+function authorsLabel(paper) {
+  const authors = paper.authors || [];
+  if (!authors.length) return '作者未知';
+  return authors.length > 3 ? `${authors.slice(0, 3).join('、')} 等 ${authors.length} 位` : authors.join('、');
+}
+
+function statusClass(status) {
+  return { success: 'lw-badge--ok', skipped: 'lw-badge--neutral', failed: 'lw-badge--danger', unknown: 'lw-badge--warn' }[status];
+}
 
 function start(kind) {
   const batch = { kind, papers: [...targets.value], keywords: [...tags.value] };
-  if (kind === 'trash') pending.value = batch;
-  else execute(batch);
+  if (kind === 'trash') {
+    pending.value = batch;
+    if (typeof confirmDialog.value?.showModal === 'function') confirmDialog.value.showModal();
+    else confirmDialog.value?.setAttribute('open', '');
+  } else {
+    execute(batch);
+  }
+}
+
+function closePending() {
+  pending.value = null;
+  if (typeof confirmDialog.value?.close === 'function' && confirmDialog.value.open) confirmDialog.value.close();
 }
 
 function retry(paper) {
   const batch = { ...lastBatch.value, papers: [paper], retry: true };
-  if (batch.kind === 'trash') pending.value = batch;
-  else execute(batch);
+  if (batch.kind === 'trash') {
+    pending.value = batch;
+    if (typeof confirmDialog.value?.showModal === 'function') confirmDialog.value.showModal();
+    else confirmDialog.value?.setAttribute('open', '');
+  } else {
+    execute(batch);
+  }
 }
 
 function execute(batch) {
   return props.run('正在处理选中的文献…', async () => {
-    pending.value = null;
+    closePending();
     const trash = batch.kind === 'trash';
     let items;
     try {
@@ -124,18 +230,3 @@ function execute(batch) {
   });
 }
 </script>
-
-<style scoped>
-.batch-panel { padding: 12px; border: 1px solid var(--ps-border); border-radius: var(--ps-radius-sm); overflow-wrap: anywhere; }
-.batch-panel li { margin-block: 4px; }
-.paper-select-col { width: 3.5rem; }
-.paper-tags { font-size: 13px; font-weight: normal; margin: 3px 0; overflow-wrap: anywhere; }
-.paper-list { min-width: 30rem; table-layout: fixed; }
-.paper-list :is(th, td) { padding: 6px 10px; }
-.paper-version-col { width: 8.5rem; }
-.paper-actions-col { width: 13rem; }
-.paper-version { white-space: nowrap; }
-.paper-authors { margin: 2px 0 0; font-size: 13px; }
-.paper-actions { display: flex; flex-wrap: nowrap; gap: 6px; white-space: nowrap; }
-.paper-actions .ps-btn { min-height: 30px; text-decoration: none; }
-</style>
