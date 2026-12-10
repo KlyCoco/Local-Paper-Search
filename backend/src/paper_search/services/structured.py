@@ -1,5 +1,7 @@
 import csv
+import hashlib
 import io
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -28,6 +30,22 @@ class Metadata:
         return "\n".join(filter(None, fields))
 
 
+def _normalize_newlines(value: str) -> str:
+    return value.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def metadata_digest(metadata: Metadata) -> str:
+    payload = {
+        "title": _normalize_newlines(metadata.title),
+        "authors": [_normalize_newlines(name) for name in metadata.authors],
+        "year": metadata.year,
+        "keywords": [_normalize_newlines(keyword) for keyword in metadata.keywords],
+        "abstract": _normalize_newlines(metadata.abstract),
+    }
+    canonical = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def decode_text(content: bytes) -> str:
     try:
         return content.decode("utf-8-sig")
@@ -42,7 +60,7 @@ def is_structured_txt(text: str) -> bool:
 
 
 def metadata_from_fields(fields: dict[str, str]) -> Metadata:
-    title = fields.get("title", "").strip()
+    title = _normalize_newlines(fields.get("title", "")).strip()
     if not title:
         raise ImportFailure("title 不能为空")
     year = fields.get("year", "").strip()
@@ -50,10 +68,10 @@ def metadata_from_fields(fields: dict[str, str]) -> Metadata:
         raise ImportFailure("year 须为公历年份或留空")
     return Metadata(
         title=title,
-        authors=tuple(item.strip() for item in fields.get("authors", "").split(";") if item.strip()),
+        authors=tuple(item.strip() for item in _normalize_newlines(fields.get("authors", "")).split(";") if item.strip()),
         year=int(year) if year else None,
-        keywords=tuple(item.strip() for item in fields.get("keywords", "").split(";") if item.strip()),
-        abstract=fields.get("abstract", "").strip(),
+        keywords=tuple(item.strip() for item in _normalize_newlines(fields.get("keywords", "")).split(";") if item.strip()),
+        abstract=_normalize_newlines(fields.get("abstract", "")).strip(),
     )
 
 
@@ -71,7 +89,7 @@ def _detect_delimiter(text: str) -> str:
     return ","
 
 
-def csv_records(text: str) -> Iterator[tuple[int, Metadata | ImportFailure]]:
+def csv_records(text: str, *, allow_empty: bool = False) -> Iterator[tuple[int, Metadata | ImportFailure]]:
     text = text.lstrip("\ufeff")
     delimiter = _detect_delimiter(text)
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
@@ -79,6 +97,8 @@ def csv_records(text: str) -> Iterator[tuple[int, Metadata | ImportFailure]]:
         headers = [_normalize_header(value) for value in next(reader, [])]
     except csv.Error as error:
         raise ImportFailure(f"CSV 表头无效（{error}）") from error
+    if any(not header for header in headers):
+        raise ImportFailure("CSV 表头不能包含空列名")
     if len(headers) != len(set(headers)):
         raise ImportFailure("CSV 表头字段不能重复")
     missing = [field for field in FIELDS if field not in headers]
@@ -103,7 +123,7 @@ def csv_records(text: str) -> Iterator[tuple[int, Metadata | ImportFailure]]:
             yield number, metadata_from_fields(dict(zip(headers, values)))
         except ImportFailure as error:
             yield number, error
-    if not number:
+    if not number and not allow_empty:
         raise ImportFailure("CSV 没有文献记录")
 
 

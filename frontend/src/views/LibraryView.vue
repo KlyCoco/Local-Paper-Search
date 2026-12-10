@@ -17,6 +17,13 @@
       </div>
       <p v-if="busy || notice" class="library-muted" role="status">{{ busy || notice }}</p>
       <p v-if="error" class="ps-alert ps-alert--danger" role="alert">{{ error }}</p>
+      <div v-if="syncFailures.length" class="ps-alert ps-alert--danger" role="alert">
+        同步部分失败，以下原件已保留旧版。
+        <ul><li v-for="item in syncFailures" :key="item.paper_id">
+          <RouterLink :to="paperRoute(item.paper_id)">{{ item.source_path || item.source_name }}</RouterLink>
+          · 保留 V{{ item.version }} · {{ item.message }}
+        </li></ul>
+      </div>
     </section>
     <section v-if="folder" class="ps-card library-panel library-operation">
       <header class="library-section-head">
@@ -37,7 +44,10 @@
       <div v-if="progress" class="library-import-progress" role="status">
         <progress :value="progress.done" :max="progress.total" aria-label="导入进度"></progress>
         <p>{{ progress.current ? `正在处理 ${progress.current} · ` : '' }}{{ progress.done }} / {{ progress.total }} 个文件</p>
-        <p class="library-muted">成功 {{ progress.imported + progress.versioned }} · 跳过 {{ progress.skipped }} · 失败 {{ progress.failed }} 条</p>
+        <p class="library-muted">成功 {{ progress.imported + progress.versioned }} · 跳过 {{ progress.skipped }} · 已保留 {{ progress.retained ?? 0 }} · 失败 {{ progress.failed }} 条</p>
+        <ul v-if="retainedNotices.length"><li v-for="(item, index) in retainedNotices" :key="index">
+          {{ item.relative_path || item.source_name }} · {{ item.message }}
+        </li></ul>
       </div>
       <label class="library-field file-filter">文件状态
         <select v-model="fileFilter" class="ps-btn">
@@ -129,18 +139,24 @@
         <button v-if="history.page > 1" class="ps-btn" :disabled="!!busy" @click="run('正在读取导入历史…', () => readHistory(history.page - 1))">较新批次</button>
         <button v-if="history.page * history.page_size < history.total" class="ps-btn" :disabled="!!busy" @click="run('正在读取导入历史…', () => readHistory(history.page + 1))">更早批次</button>
       </div>
-      <h3>逐项导入结果</h3>
+      <h3>逐项导入结果<span v-if="batch.failed && (batch.imported || batch.versioned || batch.skipped)"> · 部分导入</span></h3>
       <ul class="library-keywords library-summary" aria-label="导入结果汇总">
-        <li v-for="(label, status) in statuses" :key="status" class="ps-badge">{{ label }} {{ batch[status] }}</li>
+        <li v-for="(label, status) in statuses" :key="status" class="ps-badge">{{ label }} {{ batch[status] ?? 0 }}</li>
       </ul>
+      <label class="library-field">筛选逐项结果
+        <select v-model="resultFilter" class="ps-btn">
+          <option value="">全部结果</option>
+          <option v-for="(label, status) in statuses" :key="status" :value="status">{{ label }}</option>
+        </select>
+      </label>
       <div class="library-table-scroll">
         <table class="library-table">
           <thead><tr><th scope="col">来源</th><th scope="col">结果</th><th scope="col">说明</th></tr></thead>
           <tbody>
-            <tr v-for="(item, index) in batch.items" :key="index">
+            <tr v-for="(item, index) in filteredResults" :key="index">
               <th scope="row">
-                <RouterLink v-if="item.paper_id" :to="{ name: 'paper', params: { paperId: item.paper_id } }">{{ item.source_name }}</RouterLink>
-                <template v-else>{{ item.source_name }}</template>
+                <RouterLink v-if="item.paper_id && !item.in_trash" :to="paperRoute(item.paper_id)">{{ item.relative_path || item.source_name }}</RouterLink>
+                <template v-else>{{ item.relative_path || item.source_name }}</template>
                 <span v-if="item.row"> · 第 {{ item.row }} 条</span>
               </th>
               <td>{{ item.metadata_updated ? '已补录元数据' : statuses[item.status] }}</td><td>{{ item.message }}</td>
@@ -160,8 +176,8 @@ import { formatLibraryDate } from '../utils/library-date.js';
 
 const bindingKey = 'paper-search-managed-folder';
 const viewKey = 'paper-search-library-view';
-const statuses = { imported: '已导入', versioned: '已更新版本', skipped: '已跳过', failed: '失败' };
-const fileStates = { imported: '已导入', not_imported: '未导入', needs_update: '待更新', failed: '导入失败',
+const statuses = { imported: '已导入', versioned: '已更新版本', skipped: '已跳过', retained: '已保留', failed: '失败' };
+const fileStates = { imported: '已导入', partial: '部分导入', not_imported: '未导入', needs_update: '待更新', failed: '导入失败',
   trashed: '已回收', unavailable: '暂不可读', duplicate: '重复文献' };
 const preferences = readStorage(localStorage, viewKey) || {};
 const folder = ref(readBinding());
@@ -174,12 +190,17 @@ const filePicker = ref(null);
 const selected = ref([]);
 const dragging = ref(false);
 const progress = ref(null);
+const retainedNotices = ref([]);
+const syncFailures = ref([]);
 const useExternalMetadata = ref(false);
 const metadataResult = ref(null);
 const history = ref(null);
 const batchIndex = ref(0);
 const immediateResult = ref(null);
 const batch = computed(() => immediateResult.value || history.value?.items[batchIndex.value]);
+const resultFilter = ref('');
+const filteredResults = computed(() => batch.value?.items.filter(item => !resultFilter.value || item.status === resultFilter.value));
+watch(batch, () => { resultFilter.value = ''; });
 const papers = ref(null);
 const visibleFiles = computed(() => files.value.filter((file) => !fileFilter.value || file.status === fileFilter.value));
 const selectableFiles = computed(() => visibleFiles.value.filter(canImport));
@@ -262,6 +283,7 @@ function chooseFolder() {
       return;
     }
     folder.value = binding;
+    syncFailures.value = [];
     sessionStorage.setItem(bindingKey, JSON.stringify(binding));
     files.value = [];
     selected.value = [];
@@ -295,10 +317,16 @@ function importBatch(files, dropped) {
   if (!files.length) return;
   return run(dropped ? '正在传送文件…' : '正在准备导入…', async () => {
     progress.value = null;
-    immediateResult.value = await importWithProgress(folder.value.folder_id, files, dropped, (event) => {
-      progress.value = event;
-      busy.value = '正在处理导入批次…';
-    });
+    retainedNotices.value = [];
+    try {
+      immediateResult.value = await importWithProgress(folder.value.folder_id, files, dropped, (event) => {
+        progress.value = event;
+        retainedNotices.value.push(...(event.items || []).filter(item => item.status === 'retained'));
+        busy.value = '正在处理导入批次…';
+      });
+    } finally {
+      progress.value = null;
+    }
     selected.value = [];
     await refreshSections([readFiles, readHistory, readPapers]);
   });
@@ -306,8 +334,10 @@ function importBatch(files, dropped) {
 
 function synchronize() {
   return run('正在同步目录…', async () => {
+    syncFailures.value = [];
     const result = await syncFolder(folder.value.folder_id);
-    notice.value = `同步完成。更新 ${result.versioned} 篇，回收 ${result.trashed} 篇。`;
+    syncFailures.value = result.failures || [];
+    notice.value = `${result.failed ? '同步结束' : '同步完成'}。更新 ${result.versioned} 篇，回收 ${result.trashed} 篇。`;
     await refreshSections([readFiles, readPapers]);
   });
 }

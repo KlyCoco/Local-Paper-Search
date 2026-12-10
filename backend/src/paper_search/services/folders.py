@@ -9,6 +9,15 @@ EXTENSIONS = frozenset({".pdf", ".ppt", ".pptx", ".doc", ".docx", ".txt", ".csv"
 _picker_lock = Lock()
 
 
+def canonical_path_key(path: str | Path) -> str:
+    raw = Path(path)
+    try:
+        resolved = raw.resolve(strict=True)
+    except OSError:
+        resolved = raw
+    return os.path.normcase(os.path.normpath(str(resolved)))
+
+
 def folder_root(path: str | Path) -> Path:
     try:
         root = Path(path).resolve(strict=True)

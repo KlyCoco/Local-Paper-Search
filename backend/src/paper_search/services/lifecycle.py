@@ -71,7 +71,9 @@ class Lifecycle:
                 return
             if expected_version is not None and expected_version != paper["version"]:
                 raise LibraryError("source_conflict", "文献已经切换版本，请刷新后重新确认", 409)
-            if paper["source_row"] is None:
+            if paper["source_row"] is None and not self.database.has_other_active_file_for_path(
+                connection, paper_id, paper["source_path"],
+            ):
                 root = self.database.get_folder(paper["folder_id"])
                 path = Path(paper["source_path"])
                 check_original(root, path, paper["digest"])
@@ -102,14 +104,29 @@ class Lifecycle:
     def sync(self, folder_id: int) -> dict:
         root = self.database.get_folder(folder_id)
         with self.database.connect() as connection:
-            papers = self.database.managed_papers(connection, folder_id)
+            papers = self.database.managed_papers(connection, folder_id, root)
         missing = []
         updates = []
+        failures = []
+        paper_roots: dict[int, Path | None] = {folder_id: root}
         for paper in papers:
+            paper_folder_id = paper["folder_id"]
+            if paper_folder_id not in paper_roots:
+                try:
+                    paper_roots[paper_folder_id] = self.database.get_folder(paper_folder_id)
+                except LibraryError as error:
+                    paper_roots[paper_folder_id] = None
+                    logger.warning(
+                        "绑定目录 #%d 暂不可访问，同步目录 #%d 时跳过其文献并保留旧数据（%s）",
+                        paper_folder_id, folder_id, error,
+                    )
+            scan_root = paper_roots[paper_folder_id]
+            if scan_root is None:
+                continue
             path = Path(paper["source_path"])
-            content = self._scan_source(root, path)
+            content = self._scan_source(scan_root, path)
             if content is None:
-                missing.append(paper)
+                missing.append((paper, scan_root))
                 continue
             digest = source_digest(content)
             if digest == paper["digest"]:
@@ -117,34 +134,65 @@ class Lifecycle:
             try:
                 extracted = parse_managed_file(paper["source_name"], content)
             except (ImportFailure, OSError) as error:
-                logger.warning("原件 %s 同步解析失败，保留旧版（%s）", paper["source_name"], error)
+                reason = str(error)
+                logger.warning("原件 %s 同步解析失败，保留旧版 V%d（%s）",
+                               paper["source_name"], paper["version"], reason)
+                failures.append({
+                    "paper_id": paper["paper_id"],
+                    "version": paper["version"],
+                    "source_name": paper["source_name"],
+                    "source_path": paper["source_path"],
+                    "message": reason,
+                })
                 continue
-            source = Source(paper["identity"], paper["source_name"], digest, folder_id, paper["source_path"])
-            updates.append(VersionUpdate(Version(paper["paper_id"], paper["version"], paper["digest"]),
-                                         source, content, extracted))
+            source = Source(
+                paper["identity"], paper["source_name"], digest, paper_folder_id, paper["source_path"],
+            )
+            updates.append((
+                VersionUpdate(Version(paper["paper_id"], paper["version"], paper["digest"]),
+                              source, content, extracted),
+                scan_root,
+            ))
 
         with self.database.connect(write=True) as connection:
             self.database.get_folder(folder_id)
             versioned = trashed = 0
-            for paper in missing:
+            for paper, scan_root in missing:
                 current = self.database.current_paper(connection, paper["paper_id"])
                 if current["deleted_at"] is not None or current["version"] != paper["version"]:
                     continue
-                if not self._exists_for_sync(root, Path(paper["source_path"])):
+                if paper["folder_id"] != folder_id:
+                    try:
+                        scan_root = self.database.get_folder(paper["folder_id"])
+                    except LibraryError:
+                        continue
+                if not self._exists_for_sync(scan_root, Path(paper["source_path"])):
                     self.database.set_deleted(connection, paper["paper_id"], True)
                     trashed += 1
-            for update in updates:
-                latest_content = self._scan_source(root, Path(update.source.path))
+            for update, scan_root in updates:
+                if update.source.folder_id != folder_id:
+                    try:
+                        scan_root = self.database.get_folder(update.source.folder_id)
+                    except LibraryError:
+                        continue
+                latest_content = self._scan_source(scan_root, Path(update.source.path))
                 if latest_content is None or source_digest(latest_content) != update.source.digest:
                     continue
                 try:
-                    status, _, _ = self.database.store_version(connection, update.source,
-                                                               Metadata(Path(update.source.name).stem),
-                                                               update.extracted, update.content, update.previous)
+                    status, _, _ = self.database.store_version(
+                        connection, update.source,
+                        Metadata(Path(update.source.name).stem),
+                        update.extracted, update.content, update.previous,
+                    )
                 except ImportFailure:
                     continue  # A competing version change or recycle operation already won.
                 versioned += status == "versioned"
-            return {"versioned": versioned, "trashed": trashed}
+            return {
+                "versioned": versioned,
+                "trashed": trashed,
+                "failed": len(failures),
+                "failures": failures,
+            }
 
     @staticmethod
     def _exists_for_sync(root: Path, path: Path) -> bool:

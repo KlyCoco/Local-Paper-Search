@@ -52,8 +52,8 @@ def check_metadata(base, paper_id):
 def check_version_update(base, paper_id, folder_id, original, v1, v2):
     sync = f"/folders/{folder_id}/sync"
     original.write_bytes(v2)
-    assert call(base, sync, method="POST") == {"versioned": 1, "trashed": 0}
-    assert call(base, sync, method="POST") == {"versioned": 0, "trashed": 0}
+    assert call(base, sync, method="POST") == {"versioned": 1, "trashed": 0, "failed": 0, "failures": []}
+    assert call(base, sync, method="POST") == {"versioned": 0, "trashed": 0, "failed": 0, "failures": []}
     route = f"/papers/{paper_id}"
     history = call(base, route + "/versions")["items"]
     assert [(item["version"], item["is_current"]) for item in history] == [(2, True), (1, False)]
@@ -128,7 +128,7 @@ def check_external_sync(base, db, folder, folder_id, external_id, original, prim
     moved = work / "outside-subfolder"
     original.parent.rename(moved)
     data = (moved / original.name).read_bytes()
-    assert call(base, sync, method="POST") == {"versioned": 0, "trashed": 1}
+    assert call(base, sync, method="POST") == {"versioned": 0, "trashed": 1, "failed": 0, "failures": []}
     assert [row["paper_id"] for row in call(base, "/trash")["items"]] == [external_id]
     assert not exact(base, "externalonlyterm") and snapshot_state(db)[0][-1][2] is not None
 
@@ -143,7 +143,7 @@ def check_external_sync(base, db, folder, folder_id, external_id, original, prim
 
     assert call(base, restore, method="POST")["paper_id"] == external_id and original.read_bytes() == data
     original.rename(work / "externally-moved.txt")
-    assert call(base, sync, method="POST") == {"versioned": 0, "trashed": 1}
+    assert call(base, sync, method="POST") == {"versioned": 0, "trashed": 1, "failed": 0, "failures": []}
     (work / "externally-moved.txt").rename(original)
     stat_before = original.stat()
     assert call(base, restore, method="POST")["version"] == 1
@@ -182,7 +182,7 @@ def check_batch_rows(base, folder_id, carrier, work):
     again = call(base, "/papers/import", query)
     assert again["skipped"] == 2 and call(base, "/trash")["total"] == 1
     carrier.rename(work / "batch-moved.csv")
-    assert call(base, f"/folders/{folder_id}/sync", method="POST") == {"versioned": 0, "trashed": 0}
+    assert call(base, f"/folders/{folder_id}/sync", method="POST") == {"versioned": 0, "trashed": 0, "failed": 0, "failures": []}
     assert call(base, f"/trash/{first_id}/restore", method="POST")["version"] == 1
     assert not carrier.exists() and exact(base, "editedrowterm")[0]["paper_id"] == first_id
     print("PASS structured-row edit/locate, single-row recycle/restore, carrier preserved")
@@ -214,10 +214,14 @@ def run():
             paper_id = paper["paper_id"]
             assert request(base, f"/papers/{paper_id}/file")[2] == v1
             assert len(exact(base, "firstbodyterm")) == 1
+            parent_id = db.bind_folder(work)["folder_id"]
+            shared, = call(base, "/papers/import", {"folder_id": parent_id,
+                           "relative_paths": [original.relative_to(work).as_posix()]})["items"]
+            assert (shared["status"], shared["paper_id"], shared["version"]) == ("skipped", paper_id, 1)
             other, = call(base, "/papers/import", {"folder_id": folder_id,
                           "relative_paths": ["subfolder/external.txt"]})["items"]
             check_metadata(base, paper_id)
-            check_version_update(base, paper_id, folder_id, original, v1, v2)
+            check_version_update(base, paper_id, parent_id, original, v1, v2)
             check_platform_recycle(base, db, paper_id, original, v2, work)
             check_external_sync(base, db, folder, folder_id, other["paper_id"], external, original, paper_id, work)
             check_batch_rows(base, folder_id, folder / "batch.csv", work)

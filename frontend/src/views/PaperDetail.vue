@@ -43,7 +43,7 @@
           <h2 id="delete-heading">移入回收站</h2>
           <p>《{{ paper.title }}》 · 当前版本 V{{ paper.version }}</p>
           <div class="library-path"><strong>源路径</strong><br>{{ paper.source_path || '无独立源路径（结构化记录）' }}</div>
-          <p class="library-muted">{{ paper.file_url ? '原件将移入 Windows 回收站，文献及历史版本将移入平台回收站。' : '仅回收这条文献记录，批量源文件保留。' }}</p>
+          <p class="library-muted">{{ paper.file_url ? '文献及历史版本将移入平台回收站。其他有效文献共用此原件时保留磁盘文件，最后一篇回收时原件移入 Windows 回收站。' : '仅回收这条文献记录，批量源文件保留。' }}</p>
           <p v-if="deleteError" class="ps-alert ps-alert--danger" role="alert">{{ deleteError }}</p>
           <div class="library-actions">
             <button class="ps-btn" autofocus :disabled="deleting" @click="confirmDialog.close()">取消</button>

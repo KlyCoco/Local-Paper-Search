@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import SearchBenchmarkTable from '../components/SearchBenchmarkTable.vue';
 import {
@@ -9,6 +9,9 @@ import {
 import { ApiError } from '../api/client.js';
 
 describe('SearchBenchmarkTable.vue', () => {
+  // ResearchChart loads ECharts asynchronously and needs the mounted DOM until it settles.
+  afterEach(() => vi.dynamicImportSettled());
+
   it('runs benchmark once, blocks duplicate submissions while running, and renders summary + 6-column table', async () => {
     let resolveBench;
     const runBenchmarkApi = vi.fn(

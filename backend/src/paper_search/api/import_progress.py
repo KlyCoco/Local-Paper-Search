@@ -12,7 +12,7 @@ from starlette.background import BackgroundTask
 
 from paper_search.database import Database
 from paper_search.errors import LibraryError
-from paper_search.services.importer import MAX_DROPPED_BYTES, Importer, batch_result
+from paper_search.services.importer import MAX_DROPPED_BYTES, Importer, batch_result, count_items
 
 
 class Selection(BaseModel):
@@ -54,7 +54,7 @@ def create_import_progress_router(database: Database, importer: Importer) -> API
 
         async def events():
             items = []
-            counts = dict.fromkeys(("imported", "versioned", "skipped", "failed"), 0)
+            counts = count_items([])
             total = len(tasks)
             for index, (name, value) in enumerate(tasks):
                 yield json.dumps({"total": total, "done": index, "current": name, **counts}) + "\n"
@@ -64,9 +64,9 @@ def create_import_progress_router(database: Database, importer: Importer) -> API
                 else:
                     results = await run_in_threadpool(importer.managed, folder_id, [value], batch=batch, skip_duplicates=True)
                 items.extend(results)
-                for item in results:
-                    counts[item["status"]] += 1
-                yield json.dumps({"total": total, "done": index + 1, "current": None, **counts}) + "\n"
+                for status, count in count_items(results).items():
+                    counts[status] += count
+                yield json.dumps({"total": total, "done": index + 1, "current": None, **counts, "items": results}) + "\n"
             yield json.dumps({"result": batch_result(items)}) + "\n"
 
         return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"},

@@ -15,6 +15,48 @@ afterEach(() => {
 });
 
 describe('library operations', () => {
+  it('shows retained paper counts and row details before the stream finishes and in saved history', async () => {
+    const file = '清单.csv';
+    const retained = { source_name: file, status: 'retained', missing_rows: [2, 3],
+      retained_paper_ids: [7, 8], message: '源文件缺少原第 2～3 条，库内记录已保留' };
+    const result = { imported: 0, versioned: 0, skipped: 1, failed: 0, retained: 2, items: [retained,
+      { source_name: file, row: 1, status: 'skipped', message: '内容未变化，已跳过' }] };
+    const old = { batch_id: 1, started_at: '2026-12-09', imported: 0, versioned: 0, skipped: 1, failed: 0,
+      items: [result.items[1]] };
+    sessionStorage.setItem('paper-search-managed-folder', JSON.stringify({ folder_id: 1, display_path: 'fixtures/library' }));
+    let controller;
+    let saved = false;
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (url.endsWith('/folders/1/files')) return json({ items: [{ relative_path: file, status: 'partial' }] });
+      if (url.endsWith('/imports/progress')) {
+        return new Response(new ReadableStream({ start(stream) { controller = stream; } }));
+      }
+      if (url.includes('/imports?')) {
+        const items = saved ? [{ ...result, batch_id: 2, started_at: '2026-12-10' }, old] : [old];
+        return json({ items, total: items.length, page: 1, page_size: 10 });
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 20 });
+    }));
+    const wrapper = mountView(LibraryView);
+    await flushPromises();
+    expect(wrapper.get('.library-summary').text()).toContain('已保留 0');
+    await wrapper.get('.inventory-row input').setValue(true);
+    await wrapper.findAll('button').find(button => button.text().startsWith('导入所选文件')).trigger('click');
+    await flushPromises();
+    const emit = event => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\n'));
+    emit({ ...result, done: 1, total: 1, current: null });
+    await flushPromises();
+    expect(wrapper.get('.library-import-progress').text()).toContain('已保留 2');
+    expect(wrapper.get('.library-import-progress').text()).toContain(retained.message);
+    saved = true;
+    emit({ result });
+    controller.close();
+    await flushPromises();
+    expect(wrapper.get('.library-summary').text()).toContain('已保留 2');
+    expect(wrapper.get('[aria-labelledby="import-results"] tbody').text()).toContain(retained.message);
+    wrapper.unmount();
+  });
+
   it('keeps the selected directory and its file selection when the native picker returns 204', async () => {
     sessionStorage.setItem('paper-search-managed-folder', JSON.stringify({ folder_id: 1, display_path: 'fixtures/library' }));
     const fetch = vi.fn(async (url) => {

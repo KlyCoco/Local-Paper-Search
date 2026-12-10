@@ -9,9 +9,9 @@ from pathlib import Path
 
 from paper_search.errors import ImportFailure, LibraryError
 from paper_search.services.extraction import Extracted
-from paper_search.services.folders import folder_root
+from paper_search.services.folders import canonical_path_key, folder_root
 from paper_search.services.metadata_enrichment import same_title, title_key, with_arxiv_metadata
-from paper_search.services.structured import FIELDS, Metadata
+from paper_search.services.structured import FIELDS, Metadata, metadata_digest
 
 DEFAULT_DATABASE = Path(__file__).resolve().parents[3] / "data" / "library" / "library.sqlite3"
 
@@ -27,7 +27,9 @@ CREATE TABLE IF NOT EXISTS papers (
     folder_id INTEGER REFERENCES folders(folder_id),
     source_name TEXT NOT NULL,
     source_path TEXT,
+    source_path_key TEXT,
     source_row INTEGER CHECK (source_row >= 1),
+    source_row_digest TEXT,
     title TEXT NOT NULL,
     authors TEXT NOT NULL,
     year INTEGER,
@@ -85,6 +87,18 @@ CREATE TABLE IF NOT EXISTS import_attempts (
 CREATE INDEX IF NOT EXISTS import_attempts_batch ON import_attempts(batch_id);
 CREATE INDEX IF NOT EXISTS import_attempts_path ON import_attempts(path_key, attempt_id);
 CREATE INDEX IF NOT EXISTS versions_digest ON versions(digest);
+CREATE TABLE IF NOT EXISTS batch_digests (
+    extension TEXT NOT NULL,
+    file_digest TEXT NOT NULL,
+    source_row INTEGER NOT NULL CHECK (source_row >= 1),
+    paper_id INTEGER NOT NULL REFERENCES papers(paper_id),
+    PRIMARY KEY (extension, file_digest, source_row)
+);
+CREATE TABLE IF NOT EXISTS managed_row_aliases (
+    path_key TEXT NOT NULL,
+    paper_id INTEGER NOT NULL REFERENCES papers(paper_id),
+    PRIMARY KEY (path_key, paper_id)
+);
 CREATE TABLE IF NOT EXISTS arxiv_downloads (
     digest TEXT PRIMARY KEY,
     metadata TEXT NOT NULL
@@ -118,6 +132,7 @@ class Source:
     folder_id: int | None = None
     path: str | None = None
     row: int | None = None
+    row_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +141,17 @@ class Version:
     number: int
     digest: str
     deleted_at: str | None = None
+
+
+@dataclass(frozen=True)
+class ManagedRecord:
+    paper_id: int
+    version: int
+    file_digest: str
+    source_row: int
+    source_row_digest: str | None
+    current_metadata_digest: str
+    deleted_at: str | None
 
 
 class Database:
@@ -151,6 +177,7 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # journal_mode must be set outside a transaction.
         connection = sqlite3.connect(self.path, timeout=15)
+        connection.row_factory = sqlite3.Row
         try:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
@@ -161,6 +188,22 @@ class Database:
                 connection.execute("ALTER TABLE papers ADD COLUMN manual_metadata TEXT NOT NULL DEFAULT '[]'")
             if "metadata_sources" not in columns:
                 connection.execute("ALTER TABLE papers ADD COLUMN metadata_sources TEXT NOT NULL DEFAULT '{}'")
+            if "source_path_key" not in columns:
+                connection.execute("ALTER TABLE papers ADD COLUMN source_path_key TEXT")
+            if "source_row_digest" not in columns:
+                connection.execute("ALTER TABLE papers ADD COLUMN source_row_digest TEXT")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_papers_source_path_key ON papers(source_path_key)"
+            )
+            missing_keys = connection.execute(
+                "SELECT paper_id, source_path FROM papers "
+                "WHERE source_path IS NOT NULL AND source_path_key IS NULL"
+            ).fetchall()
+            if missing_keys:
+                connection.executemany(
+                    "UPDATE papers SET source_path_key = ? WHERE paper_id = ?",
+                    ((canonical_path_key(row["source_path"]), row["paper_id"]) for row in missing_keys),
+                )
             connection.commit()
         finally:
             connection.close()
@@ -213,20 +256,25 @@ class Database:
                 items.append(dict(batch) | {"items": [item for attempt in attempts for item in json.loads(attempt[0])]})
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
-    def folder_import_state(self, folder_id: int) -> tuple[list, list]:
+    def folder_import_state(self, root: Path) -> tuple[list, list]:
+        prefix = os.path.join(canonical_path_key(root), "")
         with self.connect() as connection:
             papers = connection.execute(
-                """SELECT p.identity, p.source_path, p.source_row, p.deleted_at, v.digest, v.version
+                """SELECT p.paper_id, p.identity, p.source_path_key, p.source_row, p.deleted_at, v.digest, v.version
                    FROM papers p JOIN versions v USING (paper_id)
-                   WHERE (p.folder_id = ? OR p.source_row IS NOT NULL)
+                   WHERE (p.source_row IS NOT NULL OR substr(p.source_path_key, 1, length(?)) = ?)
                      AND v.version = (SELECT MAX(version) FROM versions WHERE paper_id = p.paper_id)""",
-                (folder_id,),
+                (prefix, prefix),
             ).fetchall()
             attempts = connection.execute(
-                """SELECT path_key, digest, items FROM import_attempts WHERE attempt_id IN (
+                """SELECT f.root_path, a.path_key, a.digest, a.items FROM import_attempts a
+                   JOIN import_batches b USING (batch_id) JOIN folders f USING (folder_id)
+                   WHERE substr(rtrim(f.path_key, ?) || ? || a.path_key, 1, length(?)) = ?
+                     AND attempt_id IN (
                        SELECT MAX(a.attempt_id) FROM import_attempts a JOIN import_batches b USING (batch_id)
-                       WHERE b.folder_id = ? AND a.path_key IS NOT NULL GROUP BY a.path_key)""",
-                (folder_id,),
+                       WHERE a.path_key IS NOT NULL GROUP BY b.folder_id, a.path_key)
+                   ORDER BY attempt_id""",
+                (os.sep, os.sep, prefix, prefix),
             ).fetchall()
         return papers, attempts
 
@@ -249,9 +297,116 @@ class Database:
         ).fetchone()
         return Version(row["paper_id"], row["version"], row["digest"], row["deleted_at"]) if row else None
 
+    @staticmethod
+    def _current_by_id(connection: sqlite3.Connection, paper_id: int) -> Version | None:
+        row = connection.execute(
+            """SELECT p.paper_id, v.version, v.digest, p.deleted_at FROM papers p JOIN versions v USING (paper_id)
+               WHERE p.paper_id = ? ORDER BY v.version DESC LIMIT 1""", (paper_id,),
+        ).fetchone()
+        return Version(row["paper_id"], row["version"], row["digest"], row["deleted_at"]) if row else None
+
+    @staticmethod
+    def _current_for_file(
+        connection: sqlite3.Connection,
+        identity: str,
+        path: str | Path,
+        folder_id: int | None = None,
+    ) -> Version | None:
+        path_key = canonical_path_key(path)
+        row = connection.execute(
+            """SELECT p.paper_id, v.version, v.digest, p.deleted_at
+               FROM papers p JOIN versions v ON v.paper_id = p.paper_id AND v.version = (
+                   SELECT MAX(version) FROM versions WHERE paper_id = p.paper_id
+               )
+               WHERE p.source_row IS NULL
+                 AND (p.identity = ? OR p.source_path_key = ?)
+               ORDER BY p.deleted_at IS NOT NULL, p.identity = ? DESC, p.folder_id = ? DESC, p.paper_id LIMIT 1""",
+            (identity, path_key, identity, folder_id),
+        ).fetchone()
+        return Version(*row) if row else None
+
     def current(self, identity: str) -> Version | None:
         with self.connect() as connection:
             return self._current(connection, identity)
+
+    def current_file(self, identity: str, path: str | Path, folder_id: int | None = None) -> Version | None:
+        with self.connect() as connection:
+            return self._current_for_file(connection, identity, path, folder_id)
+
+    @classmethod
+    def exact_batch_record(
+        cls, connection: sqlite3.Connection, extension: str, file_digest: str, row: int,
+    ) -> Version | None:
+        hit = connection.execute(
+            """SELECT p.paper_id, v.version, v.digest, p.deleted_at
+               FROM batch_digests b
+               JOIN papers p ON p.paper_id = b.paper_id
+               JOIN versions v ON v.paper_id = p.paper_id AND v.version = (
+                   SELECT MAX(version) FROM versions WHERE paper_id = p.paper_id
+               )
+               WHERE b.extension = ? AND b.file_digest = ? AND b.source_row = ?""",
+            (extension.lower(), file_digest, row),
+        ).fetchone()
+        if hit is not None:
+            return Version(hit["paper_id"], hit["version"], hit["digest"], hit["deleted_at"])
+        return cls._current(connection, f"record:{extension.lower()}:{file_digest}:{row}")
+
+    @staticmethod
+    def record_batch_digest(
+        connection: sqlite3.Connection, extension: str, file_digest: str, row: int, paper_id: int,
+    ) -> None:
+        connection.execute(
+            """INSERT OR IGNORE INTO batch_digests (extension, file_digest, source_row, paper_id)
+               VALUES (?, ?, ?, ?)""",
+            (extension.lower(), file_digest, row, paper_id),
+        )
+
+    @staticmethod
+    def managed_batch_records(
+        connection: sqlite3.Connection, path_key: str,
+    ) -> dict[int, list[ManagedRecord]]:
+        rows = connection.execute(
+            """SELECT p.paper_id,
+                      p.source_row, p.source_row_digest, p.title, p.authors, p.year,
+                      p.keywords, p.abstract, p.deleted_at, v.version, v.digest
+               FROM papers p JOIN versions v ON v.paper_id = p.paper_id AND v.version = (
+                   SELECT MAX(version) FROM versions WHERE paper_id = p.paper_id
+               )
+               WHERE p.source_row IS NOT NULL
+                 AND (p.source_path_key = ? OR p.paper_id IN (
+                     SELECT paper_id FROM managed_row_aliases WHERE path_key = ?))
+               ORDER BY p.source_row, p.paper_id""",
+            (path_key, path_key),
+        ).fetchall()
+        grouped: dict[int, list[ManagedRecord]] = {}
+        for row in rows:
+            current_meta = Metadata(
+                title=row["title"],
+                authors=tuple(json.loads(row["authors"])),
+                year=row["year"],
+                keywords=tuple(json.loads(row["keywords"])),
+                abstract=row["abstract"],
+            )
+            grouped.setdefault(row["source_row"], []).append(
+                ManagedRecord(
+                    paper_id=row["paper_id"],
+                    version=row["version"],
+                    file_digest=row["digest"],
+                    source_row=row["source_row"],
+                    source_row_digest=row["source_row_digest"],
+                    current_metadata_digest=metadata_digest(current_meta),
+                    deleted_at=row["deleted_at"],
+                )
+            )
+        return grouped
+
+    def has_managed_rows(self, path: str) -> bool:
+        key = canonical_path_key(path)
+        with self.connect() as connection:
+            return bool(connection.execute(
+                """SELECT EXISTS (SELECT 1 FROM papers WHERE source_path_key = ? AND source_row IS NOT NULL)
+                       OR EXISTS (SELECT 1 FROM managed_row_aliases WHERE path_key = ?)""", (key, key),
+            ).fetchone()[0])
 
     @staticmethod
     def _duplicate_file(connection: sqlite3.Connection, digest: str) -> sqlite3.Row | None:
@@ -294,7 +449,7 @@ class Database:
 
     def backfill_pdf_metadata(self, source: Source, previous: Version, parsed: Metadata | None) -> bool:
         with self.connect(write=True) as connection:
-            latest = self._current(connection, source.identity)
+            latest = self._current_by_id(connection, previous.paper_id)
             if latest is None or latest != previous or latest.deleted_at is not None:
                 raise ImportFailure("补录期间文献状态已变化，请刷新后重试")
             metadata = self._pdf_metadata(connection, source, parsed)
@@ -341,7 +496,14 @@ class Database:
         self, connection: sqlite3.Connection, source: Source, metadata: Metadata, extracted: Extracted,
         snapshot: bytes | None, previous: Version | None, *, skip_duplicates: bool = False,
     ) -> tuple[str, int, int]:
-        latest = self._current(connection, source.identity)
+        if source.row is None and source.path is not None:
+            latest = (
+                self._current_by_id(connection, previous.paper_id)
+                if previous is not None
+                else self._current_for_file(connection, source.identity, source.path, source.folder_id)
+            )
+        else:
+            latest = self._current(connection, source.identity)
         if latest and latest.deleted_at is not None and source.row is None:
             raise ImportFailure("文献已在回收站，请先恢复")
         if latest and latest.digest == source.digest:
@@ -378,6 +540,7 @@ class Database:
 
     @staticmethod
     def _insert_paper(connection: sqlite3.Connection, source: Source, metadata: Metadata) -> int:
+        path_key = canonical_path_key(source.path) if source.path is not None else None
         provenance = metadata.sources.copy()
         if source.row is not None:
             provenance.update({field: {"kind": "original", "detail": "结构化原件字段"}
@@ -386,9 +549,10 @@ class Database:
             provenance["title"] = {"kind": "filename", "detail": "原件文件名"}
         cursor = connection.execute(
             """INSERT INTO papers
-               (identity, folder_id, source_name, source_path, source_row, title, authors, year, keywords, abstract, metadata_sources)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (source.identity, source.folder_id, source.name, source.path, source.row, metadata.title,
+               (identity, folder_id, source_name, source_path, source_path_key, source_row, source_row_digest,
+                title, authors, year, keywords, abstract, metadata_sources)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (source.identity, source.folder_id, source.name, source.path, path_key, source.row, source.row_digest, metadata.title,
              json.dumps(metadata.authors, ensure_ascii=False), metadata.year,
              json.dumps(metadata.keywords, ensure_ascii=False), metadata.abstract, json.dumps(provenance, ensure_ascii=False)),
         )
@@ -484,10 +648,35 @@ class Database:
         return row
 
     @staticmethod
-    def managed_papers(connection: sqlite3.Connection, folder_id: int) -> list[sqlite3.Row]:
+    def managed_papers(connection: sqlite3.Connection, folder_id: int, root: Path) -> list[sqlite3.Row]:
+        prefix = os.path.join(canonical_path_key(root), "")
         return connection.execute(
-            ACTIVE_PAPERS + "AND p.folder_id = ? AND p.source_row IS NULL ORDER BY p.paper_id", (folder_id,),
+            ACTIVE_PAPERS + """AND p.source_row IS NULL
+                AND (p.folder_id = ? OR substr(p.source_path_key, 1, length(?)) = ?) ORDER BY p.paper_id""",
+            (folder_id, prefix, prefix),
         ).fetchall()
+
+    @staticmethod
+    def has_other_active_file_for_path(
+        connection: sqlite3.Connection, paper_id: int, source_path: str | None,
+    ) -> bool:
+        if source_path is None:
+            return False
+        target_key = canonical_path_key(source_path)
+        rows = connection.execute(
+            """SELECT paper_id, source_path, source_path_key FROM papers
+               WHERE deleted_at IS NULL AND source_row IS NULL AND paper_id != ? AND source_path IS NOT NULL""",
+            (paper_id,),
+        ).fetchall()
+        for row in rows:
+            if row["source_path_key"] == target_key or canonical_path_key(row["source_path"]) == target_key:
+                return True
+            try:
+                if os.path.samefile(row["source_path"], source_path):
+                    return True
+            except OSError:
+                pass
+        return False
 
     @staticmethod
     def set_deleted(connection: sqlite3.Connection, paper_id: int, deleted: bool) -> None:

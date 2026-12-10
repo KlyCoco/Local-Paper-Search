@@ -70,6 +70,39 @@ def verify_formula_card(page):
     page.unroute(endpoint)
 
 
+def verify_partial_and_retained(page, folder):
+    path = folder / "逐行验收.csv"
+    header = "title,authors,year,keywords,abstract\n"
+    path.write_text(header + "甲,,,,\n乙,,,,\n丙,,,,\n", encoding="utf8")
+    page.goto("/library")
+    assert import_selected(page, path.name)["imported"] == 3
+    path.write_text(header + "甲,,,,\n,,,,\n", encoding="utf8")
+    result = import_selected(page, path.name)
+    assert (result["retained"], result["failed"], result["skipped"]) == (1, 1, 1)
+    page.get_by_label("文件状态").select_option("partial")
+    check_file(page, path.name, "部分导入")
+    expect(page.locator(".inventory-row")).to_have_count(1)
+    expect(page.locator(".inventory-row")).to_contain_text("title 不能为空")
+    results = page.get_by_role("region", name="导入历史")
+    expect(results.get_by_role("heading", name="逐项导入结果 · 部分导入")).to_be_visible()
+    expect(results.get_by_text("已保留 1", exact=True)).to_be_visible()
+    page.get_by_label("筛选逐项结果").select_option("failed")
+    expect(results.locator("tbody tr")).to_have_count(1)
+    expect(results.locator("tbody tr")).to_contain_text("第 2 条")
+    expect(results.locator("tbody tr")).to_contain_text("title 不能为空")
+    page.reload()
+    page.get_by_label("筛选逐项结果").select_option("retained")
+    expect(results.locator("tbody tr")).to_have_count(1)
+    expect(results.locator("tbody tr")).to_contain_text("源文件缺少原第 3 条")
+    (folder / "课件.pdf").write_bytes(b"broken PDF")
+    page.get_by_role("button", name="同步目录").click()
+    alert = page.get_by_role("alert")
+    expect(alert).to_contain_text("课件.pdf")
+    expect(alert).to_contain_text("保留 V2")
+    expect(alert).to_contain_text("PDF 解析失败")
+    print("PASS real progress stream, partial-file filter, row failures, retained history and failed PDF sync", flush=True)
+
+
 def run():
     expect.set_options(timeout=15_000)
     with TemporaryDirectory(prefix="library-state-", dir=ROOT / "data") as temporary, sync_playwright() as playwright:
@@ -146,6 +179,7 @@ def run():
                     expect(page.get_by_role("table").last.get_by_text("坏文件.pdf", exact=True)).to_be_visible()
                     verify_index_and_versions(page, paper_id, first, second)
                     verify_formula_card(page)
+                    verify_partial_and_retained(page, folder)
                     print("PASS both services restarted, folder and history restored, V1/V2 bytes and index verified; RSS MathML rendered",
                           flush=True)
         finally:
