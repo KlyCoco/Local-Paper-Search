@@ -29,7 +29,10 @@ FILLERS = (
     "那个",
     "关于",
 )
-STOP_WORDS = frozenset({"的", "了", "是", "一个", "一下", "吗", "呢", "啊", "吧", "讲", "说", "有", "篇"})
+STOP_WORDS = frozenset({
+    "的", "了", "是", "一个", "一下", "吗", "呢", "啊", "吧", "讲", "说", "有", "篇",
+    "与", "和", "并", "及", "以及", "并且", "或", "或者", "而", "而且", "但", "但是", "用", "做",
+})
 NORMAL_UNIT = re.compile(r"\s+|[^\S\r\n]|.", re.DOTALL)
 
 
@@ -101,6 +104,7 @@ class TermAnalyzer:
                 groups[term].update(group - {term})
         self._aliases = {term: tuple(sorted(aliases)) for term, aliases in groups.items()}
         protected = set(groups) | {normalize_key(term) for term in DOMAIN_TERMS}
+        self._protected_terms = frozenset(protected)
         self._protected = self._pattern(protected)
         self._query_pattern = self._pattern(protected | set(FILLERS))
         self._jieba = jieba.Tokenizer()
@@ -141,16 +145,36 @@ class TermAnalyzer:
             if part[0] != term:
                 yield part[0], start + part.start(), start + part.end()
 
+    def _overlaps(self, text: str, start: int, end: int):
+        for pos in range(start + 1, end):
+            match = self._protected.match(text, pos)
+            if match is not None and match.end() > end:
+                yield match[0], match.start(), match.end()
+
     def tokenize(self, text: str, *, fuzzy: bool = False, include_subtokens: bool = False) -> tuple[Token, ...]:
         normalized, starts, ends = _normalized_with_offsets(text)
         tokens = []
+        seen = set()
         for term, start, end in self._spans(normalized, fuzzy):
             if fuzzy and term in STOP_WORDS:
                 continue
-            tokens.append(Token(term, starts[start], ends[end - 1]))
+            key = (term, starts[start], ends[end - 1])
+            if not include_subtokens or key not in seen:
+                tokens.append(Token(*key))
+                if include_subtokens:
+                    seen.add(key)
             if include_subtokens:
                 for sub_term, sub_start, sub_end in self._subtokens(term, start, end):
-                    tokens.append(Token(sub_term, starts[sub_start], ends[sub_end - 1]))
+                    sub_key = (sub_term, starts[sub_start], ends[sub_end - 1])
+                    if sub_key not in seen:
+                        tokens.append(Token(*sub_key))
+                        seen.add(sub_key)
+                if term in self._protected_terms and end - start > 1:
+                    for ov_term, ov_start, ov_end in self._overlaps(normalized, start, end):
+                        ov_key = (ov_term, starts[ov_start], ends[ov_end - 1])
+                        if ov_key not in seen:
+                            tokens.append(Token(*ov_key))
+                            seen.add(ov_key)
         return tuple(tokens)
 
     def query_weights(self, text: str, mode: str) -> dict[str, float]:
