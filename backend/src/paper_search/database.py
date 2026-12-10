@@ -50,6 +50,13 @@ CREATE TABLE IF NOT EXISTS versions (
     preview_pdf BLOB,
     PRIMARY KEY (paper_id, version)
 );
+CREATE TABLE IF NOT EXISTS version_page_warnings (
+    paper_id INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    warnings TEXT NOT NULL,
+    PRIMARY KEY (paper_id, version),
+    FOREIGN KEY (paper_id, version) REFERENCES versions(paper_id, version) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS text_segments (
     paper_id INTEGER NOT NULL,
     version INTEGER NOT NULL,
@@ -530,6 +537,11 @@ class Database:
              "ready" if extracted.segments else "metadata_only", extracted.page_count,
              snapshot, extracted.preview_pdf),
         )
+        if extracted.page_warnings:
+            connection.execute(
+                "INSERT INTO version_page_warnings (paper_id, version, warnings) VALUES (?, ?, ?)",
+                (paper_id, version, json.dumps(extracted.page_warnings, ensure_ascii=False)),
+            )
         connection.executemany(
             """INSERT INTO text_segments (paper_id, version, ordinal, text, page, kind, location_number)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -830,6 +842,11 @@ class Database:
                 sources[field] = {"kind": "manual", "detail": "人工保存"}
             elif detail[field] and field not in sources:
                 sources[field] = {"kind": "legacy", "detail": "早期记录未保存来源"}
+        warning_row = connection.execute(
+            "SELECT warnings FROM version_page_warnings WHERE paper_id = ? AND version = ?",
+            (paper_id, row["version"]),
+        ).fetchone()
+        detail["page_warnings"] = json.loads(warning_row["warnings"]) if warning_row else []
         detail["metadata_sources"] = sources
         if arxiv := self._arxiv_metadata(connection, row["digest"]):
             detail["arxiv"] = arxiv
@@ -839,14 +856,16 @@ class Database:
         with self.connect() as connection:
             self._require_paper(connection, paper_id)
             rows = connection.execute(
-                """SELECT version, created_at, page_count, snapshot IS NOT NULL AS has_file,
+                """SELECT v.version, v.created_at, v.page_count, w.warnings, snapshot IS NOT NULL AS has_file,
                           json_extract(a.metadata, '$.identifier') AS arxiv_id
                    FROM versions v LEFT JOIN arxiv_downloads a ON a.digest = v.digest
-                   WHERE paper_id = ? ORDER BY version DESC""", (paper_id,),
+                   LEFT JOIN version_page_warnings w ON w.paper_id = v.paper_id AND w.version = v.version
+                   WHERE v.paper_id = ? ORDER BY v.version DESC""", (paper_id,),
             )
             return {"items": [
                 {"version": row["version"], "created_at": row["created_at"], "is_current": index == 0,
                  "page_count": row["page_count"], "arxiv_id": row["arxiv_id"],
+                 "page_warnings": json.loads(row["warnings"]) if row["warnings"] else [],
                  "file_url": f"/api/v1/papers/{paper_id}/versions/{row['version']}/file" if row["has_file"] else None}
                 for index, row in enumerate(rows)
             ]}

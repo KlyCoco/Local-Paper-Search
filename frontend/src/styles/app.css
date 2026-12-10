@@ -31,8 +31,13 @@ body { margin: 0; background: var(--ps-bg); }
 .library-panel h3 { margin: 22px 0 6px; font-size: 15px; }
 .library-preview { background: var(--ps-surface-subtle); }
 .library-preview h2 { margin: 0; }
-.library-reader-toolbar { position: sticky; top: 0; z-index: 1; padding-block: 8px; background: var(--ps-surface-subtle); }
-.library-preview img { display: block; max-width: 100%; height: auto; margin: 16px auto 0; background: white; box-shadow: var(--ps-shadow-md); }
+.library-reader-toolbar { display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: space-between; }
+.library-reader-jump, .library-reader-slider { display: inline-flex; align-items: center; gap: 6px; }
+.library-reader-jump input { width: 5em; }
+.library-reader-slider input { width: clamp(72px, 15vw, 200px); }
+.library-reader-status { min-height: 2.5em; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.library-reader-viewport { height: 75vh; min-height: 220px; overflow: auto; }
+.library-reader-viewport img { display: block; max-width: none; height: auto; margin-inline: auto; background: white; }
 .library-detail-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 .library-stats-grid { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .library-metadata { display: grid; grid-template-columns: max-content 1fr; gap: 12px 18px; margin: 0; }

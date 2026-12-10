@@ -90,7 +90,7 @@ def check_preview(page, paper_id, version, pdf):
 
 
 def wait_for_preview(page, path):
-    expect(page.locator(".library-preview img")).to_have_attribute("src", path)
+    expect(page.locator(".library-preview img")).to_have_attribute("src", path + "&scale=2")
     page.wait_for_function("""() => {
       const image = document.querySelector('.library-preview img');
       return image?.complete && image.naturalWidth > 0;

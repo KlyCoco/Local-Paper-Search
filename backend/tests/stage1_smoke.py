@@ -171,7 +171,7 @@ def run() -> None:
         samples = work / "资料"
         samples.mkdir()
         office = find_soffice()
-        ocr = importlib.util.find_spec("rapidocr_onnxruntime") is not None
+        ocr = importlib.util.find_spec("rapidocr_onnxruntime") is not None and os.getenv("PAPER_SEARCH_OCR") != "off"
         write_samples(samples, office)
         db = work / "library.sqlite3"
         environment = os.environ | {"PAPER_SEARCH_DB": str(db), "PYTHONPATH": str(ROOT / "backend" / "src"),
@@ -192,9 +192,9 @@ def run() -> None:
             indexed = {(item["source_name"], item["row"]): item for item in result["items"] if item["paper_id"]}
             for item in result["items"]:
                 print(item["source_name"], item["row"], item["status"], item["message"])
-            expected = 10 + int(ocr) + (2 if office else 0)
+            expected = 11 + (2 if office else 0)
             assert (result["imported"], result["failed"], result["versioned"], result["skipped"]) == (
-                expected, 5 + int(not ocr) + len(invalid_docx_names), 0, 0,
+                expected, 5 + len(invalid_docx_names), 0, 0,
             ), result
             for item in result["items"][-len(invalid_docx_names):]:
                 assert item["status"] == "failed" and item["paper_id"] is None and item["version"] is None, item
@@ -218,7 +218,9 @@ def run() -> None:
                 check_preview(base, scan, 1, 2)
                 assert any("OCR 未识别到文字" in item["message"] for item in result["items"]), result
             else:
-                assert any("缺少 OCR 依赖" in item["message"] for item in result["items"]), result
+                scan = indexed["扫描.pdf", None]
+                assert_segment(base, scan["paper_id"], "NATIVE TEXT PAGE", "pdf_page", 1)
+                assert "第 2 页" in scan["message"] and "OCR" in scan["message"], scan
             for name in office_names:
                 paper = indexed[name, None]["paper_id"]
                 if name.startswith("分页"):

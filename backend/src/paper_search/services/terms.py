@@ -54,7 +54,8 @@ def _normalized_with_offsets(text: str) -> tuple[str, list[int], list[int]]:
         match = NORMAL_UNIT.match(text, index)
         index = match.end()
         if match[0].isspace():
-            piece = "\n" if "\n" in match[0] or "\r" in match[0] else " "
+            breaks = match[0].replace("\r\n", "\n").replace("\r", "\n").count("\n")
+            piece = "\n" if breaks >= 2 else " "
         else:
             while index < len(text) and unicodedata.category(text[index]).startswith("M"):
                 index += 1

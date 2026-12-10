@@ -6,7 +6,8 @@ from collections import defaultdict
 from .documents import Location
 from .index import FIELD_WEIGHTS, Fragment, Posting
 
-SENTENCE_END = re.compile(r"[。！？!?；;]+|\.(?=\s|$)|[\r\n]+")
+SENTENCE_END = re.compile(r"[。！？!?；;]+|\.(?=\s|$)|(?:\r\n|\r(?!\n)|\n)[^\S\r\n]*(?:\r\n|\r(?!\n)|\n)+")
+LINE_WRAP = re.compile(r"[^\S\r\n]*(?:\r\n|\r(?!\n)|\n)[^\S\r\n]*")
 
 
 def _sentences(text: str):
@@ -58,8 +59,8 @@ def describe_matches(matches: dict[str, Posting], fragments: tuple[Fragment, ...
     spellings = {}
     for term, left, right in sorted(occurrences[fragment_id], key=lambda hit: hit[1]):
         if start <= left and right <= end:
-            spellings.setdefault(term, fragment.text[left:right])
+            spellings.setdefault(term, LINE_WRAP.sub(" ", fragment.text[left:right]))
     for term, posting in matches.items():
         hit = posting.occurrences[0]
-        spellings.setdefault(term, fragments[hit.fragment].text[hit.start:hit.end])
+        spellings.setdefault(term, LINE_WRAP.sub(" ", fragments[hit.fragment].text[hit.start:hit.end]))
     return fragment.text[start:end].strip(), list(spellings.values()), position or fragment.location

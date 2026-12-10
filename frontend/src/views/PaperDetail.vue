@@ -54,25 +54,13 @@
         </div>
       </dialog>
 
-      <section v-if="reader" ref="previewPanel" class="ps-card library-panel library-preview" aria-labelledby="preview-heading">
-        <header class="library-section-head library-reader-toolbar">
-          <div>
-            <h2 id="preview-heading">{{ reader.kind ? '命中预览' : '原文阅读' }}</h2>
-            <p role="status">V{{ reader.version }} · {{ reader.position }} / 共 {{ reader.pageCount }} 页</p>
-          </div>
-          <div class="library-actions" role="group" aria-label="原文翻页">
-            <button class="ps-btn" :disabled="reader.page <= 1" @click="turnPage(-1)">上一页</button>
-            <button class="ps-btn" :disabled="reader.page >= reader.pageCount" @click="turnPage(1)">下一页</button>
-            <RouterLink class="ps-btn" :to="{ name: 'paper', params: { paperId } }">关闭预览</RouterLink>
-          </div>
-        </header>
-        <div v-if="previewError" class="ps-alert ps-alert--danger" role="alert">
-          <span>此页预览加载失败。</span>
-          <button class="ps-btn" @click="previewError = false">重新加载</button>
-        </div>
-        <img v-else :key="reader.src" :src="reader.src" :alt="`${paper.title} V${reader.version} ${reader.position}`" @error="previewError = true">
-      </section>
+      <PaperReader v-if="reader" :key="paperId" :reader="reader" :title="paper.title"
+                  @navigate="(page) => router.replace(readerRoute(reader.version, page, reader.kind))" />
       <p v-else-if="route.query.preview" class="ps-alert ps-alert--danger" role="alert">此预览不可用。请打开当前版本，或从检索结果重新定位。</p>
+
+      <p v-if="pageWarnings.length" class="ps-alert" role="status">
+        V{{ reader?.version ?? paper.version }} 部分页面未提取正文。{{ pageWarnings.join('；') }}
+      </p>
 
       <div class="library-detail-grid">
         <section class="ps-card library-panel" aria-labelledby="metadata-heading">
@@ -128,6 +116,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import RelatedPapers from '../components/RelatedPapers.vue';
+import PaperReader from '../components/PaperReader.vue';
 import MetadataSource from '../components/MetadataSource.vue';
 import { deletePaper, getPaper, getVersions, resolveLibraryLink, updatePaper } from '../api/library.js';
 import { formatLocationLabel } from '../utils/location.js';
@@ -141,8 +130,6 @@ const versions = ref([]);
 const loading = ref(false);
 const error = ref('');
 const reload = ref(0);
-const previewError = ref(false);
-const previewPanel = ref(null);
 const draft = ref(null);
 const saving = ref(false);
 const saveNotice = ref('');
@@ -166,7 +153,9 @@ const reader = computed(() => {
   return { src: resolveLibraryLink(raw), version, page, pageCount, kind, position };
 });
 
-watch(reader, () => { previewError.value = false; });
+const pageWarnings = computed(() => reader.value
+  ? versions.value.find((entry) => entry.version === reader.value.version)?.page_warnings ?? []
+  : paper.value?.page_warnings ?? []);
 watch([() => props.paperId, reload], async ([paperId], _, onCleanup) => {
   const controller = new AbortController();
   onCleanup(() => controller.abort());
@@ -195,14 +184,6 @@ function readerRoute(version, page, kind) {
     name: 'paper', params: { paperId: props.paperId },
     query: { preview: `/api/v1/papers/${props.paperId}/versions/${version}/preview?page=${page}`, kind: kind || undefined }
   };
-}
-
-async function turnPage(offset) {
-  const { version, page, pageCount, kind } = reader.value;
-  const next = page + offset;
-  if (next < 1 || next > pageCount) return;
-  await router.replace(readerRoute(version, next, kind));
-  previewPanel.value?.scrollIntoView?.({ block: 'start' });
 }
 
 function startEdit() {

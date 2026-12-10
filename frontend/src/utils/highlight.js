@@ -52,7 +52,7 @@ export function splitHighlightSegments(text, terms) {
     return [{ text: source, matched: false }];
   }
 
-  const pattern = normalized.map(escapeRegExp).join('|');
+  const pattern = normalized.map((term) => term.split(/\s+/).map(escapeRegExp).join('\\s+')).join('|');
   const regex = new RegExp(pattern, 'gi');
 
   const segments = [];

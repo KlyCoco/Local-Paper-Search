@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -36,6 +37,7 @@ class Extracted:
     page_count: int = 0
     preview_pdf: bytes | None = None
     pdf_metadata: Metadata | None = None
+    page_warnings: tuple[str, ...] = ()
 
 
 @lru_cache(maxsize=1)
@@ -47,15 +49,46 @@ def ocr_engine():
     return RapidOCR()
 
 
+def restore_scan_spaces(text, box, pixels):
+    """Recover spaces only when each capital on a horizontal OCR line maps to one ink run."""
+    if not re.fullmatch(r"[A-Z]+(?: [A-Z]+)+", text) or not box:
+        return text
+    import numpy as np  # Provided by the optional RapidOCR dependency.
+
+    xs, ys = zip(*box)
+    left, top, right, bottom = pymupdf.Rect(min(xs), min(ys), max(xs), max(ys)).irect
+    left, top = max(left, 0), max(top, 0)
+    right, bottom = min(right, pixels.width), min(bottom, pixels.height)
+    if right <= left or bottom <= top or abs(ys[1] - ys[0]) > (bottom - top) * 0.1:
+        return text
+    raster = np.frombuffer(pixels.samples_mv, dtype=np.uint8).reshape(pixels.height, pixels.width, pixels.n)
+    ink = (raster[top:bottom, left:right, 0] < 140).any(axis=0)
+    edges = np.flatnonzero(np.diff(ink, prepend=False, append=False))
+    letters = text.replace(" ", "")
+    if len(edges) != 2 * len(letters):
+        return text
+    gaps = edges[2::2] - edges[1:-1:2]
+    # Calibrate against existing spaces, typical letter spacing and line height.
+    known = np.cumsum([len(word) for word in text.split()[:-1]]) - 1
+    threshold = max(0.8 * min(gaps[known]), 2.2 * np.median(gaps), 0.30 * (bottom - top))
+    breaks = set(known) | set(np.flatnonzero(gaps >= threshold))
+    return "".join(char + (" " if i in breaks else "") for i, char in enumerate(letters))
+
+
 def ocr_page(page: pymupdf.Page) -> str:
     try:
+        if os.environ.get("PAPER_SEARCH_OCR", "").strip().lower() == "off":
+            raise ImportFailure("OCR 已关闭（PAPER_SEARCH_OCR=off）")
         engine = ocr_engine()
         scale = min(200 / 72, 3500 / max(page.rect.width, page.rect.height))
         pixels = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
         result, _ = engine(pixels.tobytes("png"))
         if not result:
             raise ImportFailure("OCR 未识别到文字")
-        return "\n".join(row[1] for row in result)
+        text = "\n".join(restore_scan_spaces(row[1], row[0], pixels) for row in result).strip()
+        if not text:
+            raise ImportFailure("OCR 未识别到文字")
+        return text
     except ImportFailure as error:
         raise ImportFailure(f"PDF 第 {page.number + 1} 页：{error}") from error
     except Exception as error:
@@ -89,14 +122,25 @@ def extract_pdf(content: bytes, kind: str, *, ocr: bool = False) -> Extracted:
             if not document.page_count:
                 raise ImportFailure("PDF 没有可读取的页面")
             segments = []
+            warnings = []
             for number, page in enumerate(document, 1):
                 text = page.get_text(sort=True).strip()
-                if ocr and not text and page.get_image_info():
-                    text = ocr_page(page)
+                # A selectable page number alone does not make a scan searchable.
+                folio_only = re.fullmatch(r"[-–—]?\s*\d{1,5}\s*[-–—]?", text)
+                if ocr and (not text or folio_only) and page.get_image_info():
+                    try:
+                        text = ocr_page(page)
+                    except ImportFailure as error:
+                        warnings.append(str(error))
+                        continue
+                elif ocr and not text:
+                    warnings.append(f"PDF 第 {number} 页：无可提取文字")
                 if text:
                     segments.append(Segment(text, number, kind, number))
+            if ocr and not segments:
+                raise ImportFailure(f"整篇 PDF 未能提取正文。{warnings[0]}")
             metadata = optional_pdf_metadata(document) if kind == "pdf_page" else None
-            return Extracted(segments, document.page_count, pdf_metadata=metadata)
+            return Extracted(segments, document.page_count, pdf_metadata=metadata, page_warnings=tuple(warnings))
     except (RuntimeError, ValueError) as error:
         raise ImportFailure(f"PDF 解析失败（{error}）") from error
 
@@ -281,11 +325,23 @@ def extract_file(content: bytes, extension: str, text: str | None) -> Extracted:
         raise ImportFailure(f"文本预览生成失败（{error}）") from error
 
 
-def render_preview(pdf: bytes, number: int) -> bytes:
+DEFAULT_PREVIEW_SCALE = 1.5
+DEFAULT_PREVIEW_MAX_EDGE = 1600
+MIN_PREVIEW_SCALE = 0.5
+MAX_PREVIEW_SCALE = 4.0
+MAX_PREVIEW_EDGE = 4096
+
+
+def render_preview(pdf: bytes, number: int, scale: float | None = None) -> bytes:
     try:
         with _pdf_lock, pymupdf.open(stream=pdf, filetype="pdf") as document:
             page = document[number - 1]
-            scale = min(1.5, 1600 / max(page.rect.width, page.rect.height))
-            return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")
+            longest_edge = max(page.rect.width, page.rect.height, 1.0)
+            if scale is None:
+                effective_scale = min(DEFAULT_PREVIEW_SCALE, DEFAULT_PREVIEW_MAX_EDGE / longest_edge)
+            else:
+                requested = max(MIN_PREVIEW_SCALE, min(float(scale), MAX_PREVIEW_SCALE))
+                effective_scale = min(requested, MAX_PREVIEW_EDGE / longest_edge)
+            return page.get_pixmap(matrix=pymupdf.Matrix(effective_scale, effective_scale), alpha=False).tobytes("png")
     except (RuntimeError, ValueError) as error:
         raise LibraryError("preview_unavailable", "无法渲染该版本的预览", 409) from error

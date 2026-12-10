@@ -26,7 +26,7 @@ from paper_search.api.stats import create_stats_router
 from paper_search.database import Database
 from paper_search.errors import LibraryError
 from paper_search.services.documents import Document
-from paper_search.services.extraction import render_preview
+from paper_search.services.extraction import MAX_PREVIEW_SCALE, MIN_PREVIEW_SCALE, render_preview
 from paper_search.services.folders import pick_folder
 from paper_search.services.importer import Importer, batch_result, folder_inventory
 from paper_search.services.index import SearchIndex, build_index
@@ -213,9 +213,11 @@ def create_app(database: Database | None = None) -> FastAPI:
 
     @api.get("/papers/{paper_id}/versions/{version}/preview", response_class=Response,
              responses={200: {"content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}}})
-    def preview(paper_id: PositivePath, version: PositivePath, page: PositivePage = 1):
+    def preview(paper_id: PositivePath, version: PositivePath, page: PositivePage = 1,
+                scale: Annotated[float | None, Query(ge=MIN_PREVIEW_SCALE, le=MAX_PREVIEW_SCALE)] = None):
         pdf = database.preview(paper_id, version, page)
-        return Response(render_preview(pdf, page), media_type="image/png")
+        return Response(render_preview(pdf, page, scale), media_type="image/png",
+                        headers={"Cache-Control": "private, max-age=300"})
 
     api.include_router(create_search_router(read_search_index))
     api.include_router(create_related_router(read_search_index))

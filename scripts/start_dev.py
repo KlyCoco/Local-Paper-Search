@@ -16,7 +16,6 @@ import webbrowser
 from ctypes import wintypes as win
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_ROOT = ROOT
 BACKEND_PORT = 8000
 FRONTEND_PORT = 5173
 APP_URL = f"http://127.0.0.1:{FRONTEND_PORT}"
@@ -116,6 +115,8 @@ def start_service(name, command, cwd, environment):
 
 
 def open_browser():
+    if os.environ.get("PAPER_SEARCH_NO_BROWSER") == "1":
+        return
     try:
         explorer = Path(os.environ["SystemRoot"]) / "explorer.exe"
         subprocess.Popen([str(explorer), APP_URL], creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB)
@@ -125,8 +126,8 @@ def open_browser():
 
 
 def start():
-    if ROOT != EXPECTED_ROOT.resolve():
-        raise RuntimeError(f"Wrong source folder: {ROOT}. Use {EXPECTED_ROOT / 'start_dev.bat'}")
+    if Path(sys.prefix).resolve() != (ROOT / ".venv").resolve():
+        raise RuntimeError(f"Use this project's Python environment via {ROOT / 'start_dev.bat'}")
     if open_instance_lock():
         wait_ready()
         print("This project's development servers are already running.")

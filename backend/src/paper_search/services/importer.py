@@ -408,7 +408,11 @@ class Importer:
                                             skip_duplicates=skip_duplicates)
         if skip_duplicates and not previous and result[0] == "skipped":
             return [item_result(source.name, None, "skipped", "已有内容相同的文献", result[1], result[2]) | {"duplicate": True}]
-        return [success(source, result)]
+        item = success(source, result)
+        if extracted.page_warnings and result[0] != "skipped":
+            item["page_warnings"] = list(extracted.page_warnings)
+            item["message"] += "。部分页面未提取正文：" + "；".join(extracted.page_warnings)
+        return [item]
 
     def _import_records(self, carrier: Source, extension: str, text: str) -> list[dict]:
         ext = extension.lower()
