@@ -20,6 +20,7 @@ from paper_search.api.arxiv import create_arxiv_router
 from paper_search.api.benchmarks import create_benchmark_router
 from paper_search.api.import_progress import create_import_progress_router
 from paper_search.api.recommendations import create_recommendations_router
+from paper_search.api.paper_batches import create_paper_batch_router
 from paper_search.api.related import create_related_router
 from paper_search.api.search import create_search_router
 from paper_search.api.stats import create_stats_router
@@ -219,6 +220,7 @@ def create_app(database: Database | None = None) -> FastAPI:
         return Response(render_preview(pdf, page, scale), media_type="image/png",
                         headers={"Cache-Control": "private, max-age=300"})
 
+    api.include_router(create_paper_batch_router(database, lifecycle))
     api.include_router(create_search_router(read_search_index))
     api.include_router(create_related_router(read_search_index))
     api.include_router(create_stats_router(database))

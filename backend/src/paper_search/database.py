@@ -12,6 +12,7 @@ from paper_search.services.extraction import Extracted
 from paper_search.services.folders import canonical_path_key, folder_root
 from paper_search.services.metadata_enrichment import same_title, title_key, with_arxiv_metadata
 from paper_search.services.structured import FIELDS, Metadata, metadata_digest
+from paper_search.services.terms import keyword_labels
 
 DEFAULT_DATABASE = Path(__file__).resolve().parents[3] / "data" / "library" / "library.sqlite3"
 
@@ -711,23 +712,40 @@ class Database:
             row = self.current_paper(connection, paper_id)
             if row["deleted_at"] is not None:
                 raise LibraryError("paper_not_found", "文献不存在", 404)
-            record = self._paper_record(row)
             if updates:
-                record.update(updates)
-                sources = json.loads(row["metadata_sources"])
-                sources.update({field: {"kind": "manual", "detail": "人工保存"} for field in updates})
-                metadata = Metadata(record["title"], record["authors"], record["year"],
-                                    record["keywords"], record["abstract"], sources)
-                self._write_metadata(connection, paper_id, metadata)
-                manual = set(json.loads(row["manual_metadata"])) | updates.keys()
-                connection.execute("UPDATE papers SET manual_metadata = ? WHERE paper_id = ?",
-                                   (json.dumps(sorted(manual)), paper_id))
-                if row["source_row"] is not None:
-                    connection.execute(
-                        "UPDATE text_segments SET text = ? WHERE paper_id = ? AND version = ? AND kind = 'record'",
-                        (metadata.record_text(), paper_id, row["version"]),
-                    )
+                if "keywords" in updates:
+                    updates = {**updates, "keywords": list(keyword_labels(value.strip() for value in updates["keywords"]).values())}
+                self._apply_manual_metadata(connection, row, updates)
             return self.active_detail(connection, paper_id)
+
+    def append_keywords(self, paper_id: int, keywords: dict[str, str]) -> bool:
+        with self.connect(write=True) as connection:
+            row = self.current_paper(connection, paper_id)
+            if row["deleted_at"] is not None:
+                raise LibraryError("paper_trashed", "文献已在回收站", 409)
+            existing = json.loads(row["keywords"])
+            existing_keys = keyword_labels(existing)
+            added = [label for key, label in keywords.items() if key not in existing_keys]
+            if added:
+                self._apply_manual_metadata(connection, row, {"keywords": existing + added})
+            return bool(added)
+
+    def _apply_manual_metadata(self, connection: sqlite3.Connection, row: sqlite3.Row, updates: dict) -> None:
+        paper_id = row["paper_id"]
+        record = self._paper_record(row) | updates
+        sources = json.loads(row["metadata_sources"])
+        sources.update({field: {"kind": "manual", "detail": "人工保存"} for field in updates})
+        metadata = Metadata(record["title"], record["authors"], record["year"],
+                            record["keywords"], record["abstract"], sources)
+        self._write_metadata(connection, paper_id, metadata)
+        manual = set(json.loads(row["manual_metadata"])) | updates.keys()
+        connection.execute("UPDATE papers SET manual_metadata = ? WHERE paper_id = ?",
+                           (json.dumps(sorted(manual)), paper_id))
+        if row["source_row"] is not None:
+            connection.execute(
+                "UPDATE text_segments SET text = ? WHERE paper_id = ? AND version = ? AND kind = 'record'",
+                (metadata.record_text(), paper_id, row["version"]),
+            )
 
     @staticmethod
     def _segment_record(row: sqlite3.Row) -> dict:

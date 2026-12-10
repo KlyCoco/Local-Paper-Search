@@ -1,10 +1,11 @@
 import csv
 import io
-from collections import Counter
+from collections import Counter, defaultdict
 
 from fastapi import APIRouter, Response
 
 from paper_search.database import Database
+from paper_search.services.terms import keyword_labels
 
 
 def create_stats_router(database: Database) -> APIRouter:
@@ -13,7 +14,12 @@ def create_stats_router(database: Database) -> APIRouter:
     @router.get("/stats")
     def stats():
         metadata, types = database.stats_metadata()
-        keywords = Counter(keyword for paper in metadata for keyword in set(paper.keywords))
+        spellings = defaultdict(Counter)
+        for paper in metadata:
+            for key, label in keyword_labels(paper.keywords).items():
+                spellings[key][label.strip()] += 1
+        keywords = {min(labels, key=lambda label: (-labels[label], label)): sum(labels.values())
+                    for labels in spellings.values()}
         authors = Counter(author for paper in metadata for author in set(paper.authors))
         years = Counter(paper.year for paper in metadata if paper.year is not None)
         return {

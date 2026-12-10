@@ -3,7 +3,7 @@
 from collections import defaultdict
 
 from .index import SearchIndex
-from .terms import normalize_key
+from .terms import keyword_labels
 
 
 def related_papers(index: SearchIndex, paper_id: int, limit: int = 10) -> dict | None:
@@ -11,11 +11,7 @@ def related_papers(index: SearchIndex, paper_id: int, limit: int = 10) -> dict |
     if center is None:
         return None
 
-    keywords = {}
-    for keyword in center.keywords:
-        key = normalize_key(keyword)
-        if key:
-            keywords.setdefault(key, keyword)
+    keywords = keyword_labels(center.keywords)
 
     neighbors = defaultdict(list)
     for key, display in keywords.items():

@@ -37,6 +37,16 @@ def normalize_key(value: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
 
+def keyword_labels(values):
+    """Map comparison keys to the first user-visible spelling, in input order."""
+    labels = {}
+    for value in values:
+        key = normalize_key(value)
+        if key:
+            labels.setdefault(key, value)
+    return labels
+
+
 @dataclass(frozen=True, slots=True)
 class Token:
     term: str

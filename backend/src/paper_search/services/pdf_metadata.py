@@ -11,6 +11,7 @@ from defusedxml.ElementTree import fromstring
 
 from paper_search.services.structured import Metadata
 from paper_search.services.metadata_keywords import generate_keywords
+from paper_search.services.terms import keyword_labels
 
 
 DC = "{http://purl.org/dc/elements/1.1/}"
@@ -91,7 +92,7 @@ def distinct(values) -> tuple[str, ...]:
 
 
 def keyword_list(values) -> tuple[str, ...]:
-    terms = distinct(value.strip().rstrip(".") for value in values)
+    terms = tuple(keyword_labels(clean(value).strip(" ,;•").rstrip(".") for value in values).values())
     if len(terms) > 25 or any(len(term) > 100 or len(term.split()) > 10 for term in terms):
         return ()
     return tuple(term for term in terms if any(char.isalpha() for char in term) and not PLACEHOLDER.match(term))

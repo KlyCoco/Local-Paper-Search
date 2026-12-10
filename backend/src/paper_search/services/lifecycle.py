@@ -63,22 +63,26 @@ class Lifecycle:
     def __init__(self, database: Database):
         self.database = database
 
-    def delete(self, paper_id: int, expected_version: int | None = None) -> None:
+    def delete(self, paper_id: int, expected_version: int | None = None) -> str:
         # A writer transaction keeps import, restore and deletion ordered across workers.
         with self.database.connect(write=True) as connection:
             paper = self.database.current_paper(connection, paper_id)
             if paper["deleted_at"] is not None:
-                return
+                return "already_trashed"
             if expected_version is not None and expected_version != paper["version"]:
                 raise LibraryError("source_conflict", "文献已经切换版本，请刷新后重新确认", 409)
-            if paper["source_row"] is None and not self.database.has_other_active_file_for_path(
-                connection, paper_id, paper["source_path"],
-            ):
-                root = self.database.get_folder(paper["folder_id"])
-                path = Path(paper["source_path"])
-                check_original(root, path, paper["digest"])
-                recycle_file(path, lambda: check_original(root, path, paper["digest"]))
+            action = "record_only"
+            if paper["source_row"] is None:
+                if self.database.has_other_active_file_for_path(connection, paper_id, paper["source_path"]):
+                    action = "kept_shared"
+                else:
+                    root = self.database.get_folder(paper["folder_id"])
+                    path = Path(paper["source_path"])
+                    check_original(root, path, paper["digest"])
+                    recycle_file(path, lambda: check_original(root, path, paper["digest"]))
+                    action = "recycled"
             self.database.set_deleted(connection, paper_id, True)
+            return action
 
     def restore(self, paper_id: int) -> dict:
         with self.database.connect(write=True) as connection:

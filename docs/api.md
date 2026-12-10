@@ -57,6 +57,8 @@
 | GET /papers | page、page_size；可选 q（标题、作者或文件名子串）和 kind（file 或 record） | 200，分页列出有效文献，每篇只显示当前版。`has_preview` 表示能否打开当前版本预览 |
 | GET /papers/{paper_id} | 详情；source_path 供用户核对删除目标 | 200，当前记录，附当前版本的 `text_segments` |
 | POST /papers/metadata/backfill | 可选 `paper_ids` 数组，可选 `external` 布尔值 | 200，按库内当前 PDF 快照批量补全，返回 `updated`、`unchanged`、`failed` 和逐项说明 |
+| POST /papers/batch/keywords | JSON 含 `paper_ids` 和 `keywords` | 向选中记录追加标签，保留原拼写、原顺序和其他字段。新增标签沿用手工元数据保护 |
+| POST /papers/batch/trash | JSON 含 `items`，每项必须提供 `paper_id` 与确认时的 `expected_version` | 逐篇执行单篇回收的版本、共享原件、内容与系统回收站检查 |
 | PATCH /papers/{paper_id} | JSON，可修改 title、authors、year、keywords、abstract | 200，更新后的文献记录；同步刷新搜索和统计 |
 | GET /papers/{paper_id}/file | 获取当前版原件 | 200，二进制和文件名；批量行记录无独立原件时返回 404 |
 | GET /papers/{paper_id}/versions | 查看历史，最新在前 | 200，items 含 version、created_at、is_current、file_url、page_count |
@@ -77,6 +79,8 @@
 }
 ```
 
+- 两个批量接口每次接收 1 至 100 个互异编号。合法批次返回 HTTP 200，按请求顺序返回 `items`。逐篇结果含 `paper_id`、`status`（`success`、`skipped` 或 `failed`）与 `message`，失败项另含 `code`。每篇独立提交，失败项可单独重试。回收成功或跳过时，`original_action` 分别说明原件已进系统回收站（`recycled`）、共享原件仍在（`kept_shared`）、仅回收结构化记录（`record_only`）或原已回收（`already_trashed`）。重试仍提交原确认版本。
+- 标签以 Unicode NFKC、大小写折叠和连续空白合并后的整词比较。关键词筛选、关联和统计均按篇去重，统计及其 CSV 采用出现篇数最多的拼写，同票时取字典序最小的拼写。
 - PATCH 只更新请求中提供的字段。`year` 用 `null` 清空，作者和关键词用空数组清空，摘要用空字符串清空。元数据编辑沿用当前版本号，结构化行的正文片段随元数据更新并保留来源记录号。
 - 详情的 `metadata_sources` 以字段名为键，值含 `kind` 和 `detail`。`kind` 可为 `original`、`generated`、`manual`、`external`、`filename` 或 `legacy`。批量补全读取保存的原件快照，不创建版本。人工填写及人工主动清空的字段保留。`external` 启用时，只向 arXiv 请求原件中明确标注的版本编号，并核对论文标题。
 - `page_count` 是该版本可预览的总页数，结构化记录为 `0`。详情的「阅读原文」默认打开当前版本第 1 页。搜索定位复用命中的版本和页码，翻页时保持同一版本。

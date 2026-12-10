@@ -84,6 +84,14 @@ export function completePdfMetadata(external) {
   return requestJson('/papers/metadata/backfill', { method: 'POST', body: { external } });
 }
 
+export function batchAppendKeywords(paperIds, keywords) {
+  return requestJson('/papers/batch/keywords', { method: 'POST', body: { paper_ids: paperIds, keywords } });
+}
+
+export function batchTrashPapers(items) {
+  return requestJson('/papers/batch/trash', { method: 'POST', body: { items } });
+}
+
 export function deletePaper(paperId, version) {
   return requestJson(`/papers/${encodeURIComponent(paperId)}`, {
     method: 'DELETE', query: { expected_version: version }

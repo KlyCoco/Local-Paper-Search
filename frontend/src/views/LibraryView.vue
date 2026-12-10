@@ -50,13 +50,16 @@
         </li></ul>
       </div>
       <label class="library-field file-filter">文件状态
-        <select v-model="fileFilter" class="ps-btn">
+        <select v-model="fileFilter" class="ps-btn" :disabled="!!busy">
           <option value="">全部文件</option>
           <option v-for="(label, state) in fileStates" :key="state" :value="state">{{ label }}</option>
         </select>
       </label>
-      <div v-if="selectableFiles.length" class="library-actions">
-        <button type="button" class="ps-btn" :disabled="!!busy" @click="selectVisible">全选当前列表</button>
+      <p class="library-muted">当前目录 · {{ fileStates[fileFilter] || '全部文件' }} · 已选 {{ selected.length }} / {{ selectableFiles.length }} 个可导入文件</p>
+      <div v-if="visibleFiles.length" class="library-actions">
+        <button type="button" class="ps-btn" :disabled="!!busy || !selectableFiles.length" @click="selectVisible(false)">全选当前列表</button>
+        <button type="button" class="ps-btn" :disabled="!!busy"
+                @click="selectVisible(true)">全选未导入文件</button>
         <button type="button" class="ps-btn" :disabled="!!busy || !selected.length" @click="selected = []">取消选择</button>
       </div>
       <p v-if="!visibleFiles.length" class="library-muted">{{ files.length ? '没有符合筛选条件的文件。' : '暂无可选文件。' }}</p>
@@ -91,7 +94,7 @@
         </template>
       </details>
       <form class="library-actions paper-filters" @submit.prevent="applyPaperFilters">
-        <label class="library-field">标题、作者或文件名<input v-model="paperQuery" maxlength="200" type="search"></label>
+        <label class="library-field">标题、作者或文件名<input v-model="paperQuery" :disabled="!!busy" maxlength="200" type="search"></label>
         <label class="library-field">文献类型
           <select v-model="paperKind" class="ps-btn" :disabled="!!busy" @change="applyPaperFilters">
             <option value="">全部类型</option><option value="file">文件原件</option><option value="record">结构化记录</option>
@@ -99,29 +102,12 @@
         </label>
         <button class="ps-btn" :disabled="!!busy">筛选文献</button>
       </form>
-      <p v-if="papers && !papers.items.length" class="library-muted">没有符合条件的已入库文献。</p>
-      <div v-if="papers?.items.length" class="library-table-scroll">
-        <table class="library-table paper-list">
-          <colgroup><col><col class="paper-version-col"><col class="paper-actions-col"></colgroup>
-          <thead><tr><th scope="col">文献</th><th scope="col">当前版本</th><th scope="col">操作</th></tr></thead>
-          <tbody>
-            <tr v-for="paper in papers.items" :key="paper.paper_id">
-              <th scope="row">{{ paper.title }}<p v-if="paper.authors.length" class="library-muted paper-authors">{{ paper.authors.slice(0, 3).join('、') }}{{ paper.authors.length > 3 ? ' 等...' : '' }}</p></th>
-              <td class="paper-version">V{{ paper.version }}<span class="library-muted"> · 共 {{ paper.version_count }} 版</span></td>
-              <td>
-                <div class="paper-actions">
-                  <RouterLink class="ps-btn ps-btn--sm" :to="paperRoute(paper.paper_id)">详情与版本</RouterLink>
-                  <RouterLink v-if="paper.has_preview" class="ps-btn ps-btn--sm" :to="paperRoute(paper.paper_id, paper.version)">预览原文</RouterLink>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <ManagedPaperList v-if="papers" :key="paperScope" :papers="papers" :busy="!!busy"
+                       :paper-route="paperRoute" :run="run" :refresh="refreshPaperBatch" />
       <div v-if="papers && papers.total > papers.page_size" class="library-actions">
-        <button class="ps-btn" :disabled="!!busy || papers.page === 1" @click="run('正在读取文献…', () => readPapers(papers.page - 1))">上一页文献</button>
+        <button class="ps-btn" :disabled="!!busy || papers.page === 1" @click="changePaperPage(papers.page - 1)">上一页文献</button>
         <span>第 {{ papers.page }} 页</span>
-        <button class="ps-btn" :disabled="!!busy || papers.page * papers.page_size >= papers.total" @click="run('正在读取文献…', () => readPapers(papers.page + 1))">下一页文献</button>
+        <button class="ps-btn" :disabled="!!busy || papers.page * papers.page_size >= papers.total" @click="changePaperPage(papers.page + 1)">下一页文献</button>
       </div>
     </section>
     <section class="ps-card library-panel library-operation" aria-labelledby="import-results">
@@ -172,6 +158,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { completePdfMetadata, getSelectedFolder, importWithProgress, listFolderFiles, listImports, listPapers, selectFolder, syncFolder } from '../api/library.js';
+import ManagedPaperList from '../components/ManagedPaperList.vue';
 import { formatLibraryDate } from '../utils/library-date.js';
 
 const bindingKey = 'paper-search-managed-folder';
@@ -184,6 +171,8 @@ const folder = ref(readBinding());
 const files = ref([]);
 const fileFilter = ref(preferences.fileFilter || '');
 const paperQuery = ref(preferences.paperQuery || '');
+const appliedQuery = ref(paperQuery.value);
+const paperScope = ref(0);
 const paperKind = ref(preferences.paperKind || '');
 const fileList = ref(null);
 const filePicker = ref(null);
@@ -223,7 +212,7 @@ function readBinding() {
 }
 
 function saveView() {
-  const state = { fileFilter: fileFilter.value, paperQuery: paperQuery.value, paperKind: paperKind.value,
+  const state = { fileFilter: fileFilter.value, paperQuery: appliedQuery.value, paperKind: paperKind.value,
     page: papers.value?.page || preferences.page || 1, scroll: window.scrollY, fileScroll: fileList.value?.scrollTop || 0 };
   try { localStorage.setItem(viewKey, JSON.stringify(state)); } catch { /* Preferences are optional. */ }
 }
@@ -253,11 +242,24 @@ async function readFiles() {
 }
 
 function applyPaperFilters() {
-  return run('正在筛选文献…', () => readPapers(1));
+  appliedQuery.value = paperQuery.value.trim();
+  return changePaperPage(1);
+}
+
+function changePaperPage(page) {
+  return run('正在读取文献…', async () => {
+    paperScope.value++;
+    papers.value = null;
+    await readPapers(page);
+  });
+}
+
+function refreshPaperBatch(trash) {
+  return refreshSections(trash && folder.value ? [readPapers, readFiles] : [readPapers]);
 }
 
 async function readPapers(page = papers.value?.page || 1) {
-  const query = { page, q: paperQuery.value.trim() };
+  const query = { page, q: appliedQuery.value };
   if (paperKind.value) query.kind = paperKind.value;
   const data = await listPapers(query);
   papers.value = !data.items.length && page > 1 ? await listPapers({ ...query, page: 1 }) : data;
@@ -299,8 +301,9 @@ function canImport(file) {
   return file.status !== 'trashed' && file.status !== 'unavailable';
 }
 
-function selectVisible() {
-  selected.value = selectableFiles.value.map((file) => file.relative_path);
+function selectVisible(onlyNew) {
+  const scope = onlyNew ? selectableFiles.value.filter(file => file.status === 'not_imported') : selectableFiles.value;
+  selected.value = scope.map((file) => file.relative_path);
 }
 
 function pickFiles(event) {
@@ -368,7 +371,7 @@ onMounted(async () => {
   if (fileList.value) fileList.value.scrollTop = preferences.fileScroll || 0;
   if (preferences.scroll) window.scrollTo(0, preferences.scroll);
 });
-watch([fileFilter, paperQuery, paperKind], saveView, { flush: 'post' });
+watch([fileFilter, appliedQuery, paperKind], saveView, { flush: 'post' });
 watch(selectableFiles, (files) => {
   const available = new Set(files.map((file) => file.relative_path));
   selected.value = selected.value.filter((value) => available.has(value));
@@ -390,14 +393,6 @@ onBeforeUnmount(() => {
 .library-drop p { margin: 4px 0 0; }
 .library-drop.is-dragging { background: var(--ps-primary-soft); border-color: var(--ps-primary); }
 .paper-filters :is(input, select, button), .file-filter select { box-sizing: border-box; min-height: 36px; padding-block: 6px; font-size: 14px; }
-.paper-list { min-width: 30rem; table-layout: fixed; }
-.paper-list :is(th, td) { padding: 6px 10px; }
-.paper-version-col { width: 8.5rem; }
-.paper-actions-col { width: 13rem; }
-.paper-version { white-space: nowrap; }
-.paper-authors { margin: 2px 0 0; font-size: 13px; }
-.paper-actions { display: flex; flex-wrap: nowrap; gap: 6px; white-space: nowrap; }
-.paper-actions .ps-btn { min-height: 30px; text-decoration: none; }
 .library-import-progress progress { width: 100%; accent-color: var(--ps-primary); }
 .metadata-backfill { border: 1px solid var(--ps-border); border-radius: var(--ps-radius-sm); padding: 10px; }
 .metadata-backfill summary { cursor: pointer; }
