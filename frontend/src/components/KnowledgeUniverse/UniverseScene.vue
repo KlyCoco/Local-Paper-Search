@@ -4,7 +4,8 @@ import ForceGraph3D from '3d-force-graph';
 import { Vector3 } from 'three';
 import { cameraViews, colors, sceneConfig } from './universeConfig.js';
 import { buildLayout, configureForces } from './universeLayout.js';
-import { createUniverseVisuals } from './universeVisuals.js';
+import { createWeakLinks } from './universeWeakLinks.js';
+import { createUniverseVisuals, disposeUniverseTextures, isSoftwareRenderer, loadUniverseTextures } from './universeVisuals.js';
 
 const props = defineProps({
   snapshot: Object,
@@ -17,11 +18,15 @@ const props = defineProps({
 const emit = defineEmits(['select', 'interact', 'error', 'ready', 'link-count']);
 const element = useTemplateRef('canvasHost');
 const labels = shallowRef([]);
-let graph, visuals, host, observer, intersection, frame, previousFrame, visible = true;
+const ready = shallowRef(false);
+let unmounted = false;
+let graph, visuals, weakLinks, host, observer, intersection, frame, previousFrame, visible = true;
 let data = { nodes: [], links: [] };
 let hovered = null
 let pointerInside = false;
 let lastLabel = 0;
+let softwareRendering = false;
+let pixelRatio = 0;
 let width = 1;
 let height = 1;
 let pendingFocus = '';
@@ -50,16 +55,21 @@ function refreshHighlight() {
     }
   }
   const peak = Math.max(1, ...data.links.map(link => link.count));
-  graph.linkVisibility(link => link.count >= props.threshold)
+  const flow = new Set([...selectedLinks]
+    .sort((a, b) => b.count - a.count || b.strength - a.strength)
+    .slice(0, sceneConfig.flowingEdgeLimit));
+  const confidence = link => Math.sqrt((link.count - 1) / Math.max(1, peak - 1));
+  weakLinks?.setEdges(data, matching.filter(link => link.count === 1 && !selectedLinks.has(link)), Boolean(props.selected));
+  graph.linkVisibility(link => link.count >= props.threshold && (link.count > 1 || selectedLinks.has(link)))
     .linkColor(link => {
       const active = selectedLinks.has(link);
-      const color = active ? colors.activeEdge : colors.edge;
-      const weight = Math.sqrt(link.count / peak);
-      const alpha = props.selected ? active ? 0.8 : 0.065 : sceneConfig.baseEdgeOpacity * (0.45 + 0.55 * weight);
+      const color = active ? colors.activeEdge : colors.strongEdge;
+      const base = 0.26 + confidence(link) * 0.35;
+      const alpha = props.selected ? active ? 0.61 + confidence(link) * 0.23 : base * 0.26 : base;
       return 'rgba(' + color.join(',') + ',' + alpha + ')';
     })
-    .linkWidth(link => 0.15 + 0.85 * Math.sqrt(link.count / peak) + (selectedLinks.has(link) ? 0.45 : 0))
-    .linkDirectionalParticles(link => props.reducedMotion ? 0 : selectedLinks.has(link) ? 1 : 0);
+    .linkWidth(link => selectedLinks.has(link) ? 0.46 + 0.78 * confidence(link) : 0.38 + confidence(link) * 0.62)
+    .linkDirectionalParticles(link => props.reducedMotion ? 0 : flow.has(link) ? 1 : 0);
   emit('link-count', matching.length);
   paintStars();
 }
@@ -74,7 +84,11 @@ function paintStars(time) {
     if (time === undefined) {
       material.color.set(emphasized ? colors.selected : colors[node.layer]);
       material.opacity = opacity;
-      halo.material.opacity = (emphasized ? 0.95 : node.layer === 'core' ? 0.72 : 0.42) * opacity;
+      material.depthWrite = opacity >= 0.6;
+      if (halo) {
+        const core = node.layer === 'core';
+        halo.material.opacity = (core ? emphasized ? 0.51 : 0.42 : emphasized ? 0.35 : 0.19) * opacity;
+      }
     }
     if (time !== undefined) {
       const transition = props.reducedMotion ? 1 : Math.min(1, Math.max(0, (time - node.startedAt) / 560));
@@ -84,8 +98,8 @@ function paintStars(time) {
       }
       flecks.forEach((fleck, index) => {
         const angle = index * 2 * Math.PI / 3 + (props.reducedMotion ? 0 : time * 0.00048);
-        fleck.position.set(Math.cos(angle) * 1.65, Math.sin(angle * 0.7) * 0.83, Math.sin(angle) * 1.65);
-        fleck.material.opacity = 0.62 * opacity;
+        fleck.position.set(Math.cos(angle) * 1.43, Math.sin(angle * 0.7) * 0.87, Math.sin(angle) * 1.43);
+        fleck.material.opacity = 0.56 * opacity;
       });
     }
   }
@@ -108,13 +122,15 @@ function syncGraph() {
 }
 
 function overviewDistance() {
-  return sceneConfig.cameraDistance * Math.max(1, Math.min(2.1, 0.89 * height / width));
+  const fill = Math.min(sceneConfig.overviewHeight, sceneConfig.overviewWidth * width / height);
+  const projection = Math.tan(graph.camera().fov * Math.PI / 360);
+  return sceneConfig.radius * Math.hypot(1, 1 / (projection * fill));
 }
 
 function home(view = 'front', immediate = false) {
   if (!graph) return;
   pendingFocus = '';
-  direction.fromArray(cameraViews[view] || cameraViews.front).multiplyScalar(overviewDistance());
+  direction.fromArray(cameraViews[view] || cameraViews.front).setLength(overviewDistance());
   moveCamera(direction, { x: 0, y: 0, z: 0 }, immediate);
 }
 
@@ -173,7 +189,7 @@ function updateLabels() {
 }
 
 function animate(time) {
-  const dt = Math.min(0.06, (time - (previousFrame ?? time)) / 1000);
+  const dt = Math.min(0.18, (time - (previousFrame ?? time)) / 1000);
   previousFrame = time;
   if (props.orbit && time >= cameraBusyUntil) {
     const target = graph.controls().target;
@@ -203,9 +219,16 @@ function updateActivity() {
 function resize() {
   if (!graph) return;
   const first = width === 1;
-  const previousDistance = overviewDistance();
+  const previousDistance = first ? null : overviewDistance();
   width = Math.max(1, host.clientWidth);
   height = Math.max(1, host.clientHeight);
+  const cap = softwareRendering ? Math.sqrt(sceneConfig.softwarePixelBudget / (width * height)) : Infinity;
+  const ratio = Math.min(sceneConfig.maxPixelRatio, devicePixelRatio, cap);
+  if (pixelRatio !== ratio) {
+    pixelRatio = ratio;
+    graph.renderer().setPixelRatio(ratio);
+    graph.postProcessingComposer().setPixelRatio(ratio);
+  }
   graph.width(width).height(height);
   if (first) home('front', true);
   else if (!props.selected && performance.now() >= cameraBusyUntil) {
@@ -243,7 +266,7 @@ function keyboard(event) {
     const rotationAxis = horizontal ? axis : coordinate.set(1, 0, 0).applyQuaternion(camera.quaternion);
     direction.applyAxisAngle(rotationAxis, amount);
   } else {
-    direction.setLength(Math.min(1800, Math.max(75, direction.length() * (event.key === '-' ? 1.18 : 0.85))));
+    direction.setLength(Math.min(1800, Math.max(49, direction.length() * (event.key === '-' ? 1.18 : 0.85))));
   }
   moveCamera(direction.add(target), target, true);
 }
@@ -251,19 +274,26 @@ function keyboard(event) {
 watch(() => props.snapshot, syncGraph);
 watch([() => props.selected, () => props.threshold, () => props.reducedMotion], refreshHighlight);
 
-onMounted(() => {
+onMounted(async () => {
   host = element.value;
+  let textures;
   try {
+    textures = await loadUniverseTextures();
+    if (unmounted) {
+      disposeUniverseTextures(textures);
+      return;
+    }
     graph = new ForceGraph3D(host, {
       controlType: 'trackball',
       rendererConfig: { antialias: true, alpha: false, powerPreference: 'default' }
     });
-    graph.renderer().setPixelRatio(Math.min(sceneConfig.maxPixelRatio, devicePixelRatio));
+    softwareRendering = isSoftwareRenderer(graph.renderer());
     graph.renderer().domElement.setAttribute('aria-hidden', 'true');
-    graph.controls().minDistance = 75;
+    graph.controls().minDistance = 49;
     graph.controls().maxDistance = 1800;
     graph.controls().rotateSpeed = 2.15;
-    visuals = createUniverseVisuals(graph);
+    visuals = createUniverseVisuals(graph, textures);
+    weakLinks = createWeakLinks(graph.scene());
     graph.backgroundColor(colors.space)
       .showNavInfo(false)
       .numDimensions(3)
@@ -275,14 +305,17 @@ onMounted(() => {
       .linkCurveRotation('rotation')
       .linkOpacity(1)
       .linkResolution(4)
-      .linkDirectionalParticleWidth(1.1)
-      .linkDirectionalParticleSpeed(0.003)
+      .linkDirectionalParticleWidth(0.82)
+      .linkDirectionalParticleSpeed(0.0021)
       .linkDirectionalParticleColor(() => colors.selected)
       .d3AlphaDecay(0.058)
       .d3VelocityDecay(0.43)
       .cooldownTicks(96)
-      .onEngineTick(() => paintStars())
-      .onEngineStop(() => paintStars())
+      .onEngineTick(() => weakLinks.update())
+      .onEngineStop(() => {
+        weakLinks.update();
+        paintStars();
+      })
       .onNodeHover(node => {
         hovered = pointerInside ? node?.id ?? null : null;
         paintStars();
@@ -303,10 +336,12 @@ onMounted(() => {
     host.addEventListener('wheel', manualInput, { passive: true });
     document.addEventListener('visibilitychange', updateActivity);
     updateActivity();
+    ready.value = true;
     emit('ready');
   } catch (error) {
+    if (textures && !visuals) disposeUniverseTextures(textures);
     release();
-    emit('error', error);
+    if (!unmounted) emit('error', error);
   }
 });
 
@@ -320,15 +355,21 @@ function release() {
   host?.removeEventListener('wheel', manualInput);
   if (graph) {
     const renderer = graph.renderer();
+    weakLinks?.dispose();
     visuals?.dispose();
+    const scene = graph.scene();
     graph._destructor();
+    if (window.scene === scene) delete window.scene;
     renderer.forceContextLoss();
     graph = undefined;
   }
   host?.replaceChildren();
 }
 
-onBeforeUnmount(release);
+onBeforeUnmount(() => {
+  unmounted = true;
+  release();
+});
 defineExpose({ home, focus, focusCanvas: () => host?.focus({ preventScroll: true }) });
 </script>
 
@@ -337,6 +378,7 @@ defineExpose({ home, focus, focusCanvas: () => host?.focus({ preventScroll: true
     <div ref="canvasHost" class="universe-canvas" tabindex="0" role="region"
       aria-label="三维关键词图谱。拖动或按方向键旋转，滚轮或加减键缩放。"
       @keydown="keyboard" @focus="manualInput" />
+    <div v-if="!ready" class="universe-status" role="status">正在载入三维场景…</div>
     <div class="universe-labels" aria-label="可见关键词">
       <button v-for="label in labels" :key="label.id" type="button"
         class="universe-star-label" :class="'is-' + label.layer"

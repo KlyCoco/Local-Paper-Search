@@ -49,6 +49,25 @@ $env:UNIVERSE_PYTHON = '.\.venv\Scripts\python.exe'
 
 交互和弧线由 3d-force-graph 提供，三维底座使用同一份 Three.js。标签使用相机投影后的 DOM，星尘使用 **Points** 和 **BufferGeometry**，柔光使用本地生成纹理。生产构建的三维资源随应用提供。造型参考了两份项目的空间层次与粒子表现思路。[galaxy-explorer](https://github.com/zjoooooo/galaxy-explorer)，[galaxy-3d](https://github.com/absurdfounder/galaxy-3d)
 
+## 紫色视觉版
+
+默认桌面镜头按相机视场角将空间边界校准为画布高度的约 74.6%。窄屏按画布宽度适配。球体由核心、内环和外围的连续半径带组织，星体先沿球面方向均匀排布，再由径向力、碰撞和共现吸引细调。相同覆盖数使用相同尺寸。半透明边界、独立轨道、星云和分布在不同深度的背景粒子共同构成空间。弱共现弧线采用批量几何低亮显示，有重复共现的关系和当前节点的直接关系使用更醒目的笔触。选中时只在少量最强弧线上显示流动粒子。
+
+| 应用内贴图 | 来源及用途 |
+| --- | --- |
+| **star-surface.png** | 用户「宇宙素材」中的「湍流等离子星云纹理-1」，用于核心球体自发光纹理 |
+| **soft-glow.png** | 「柔和白色圆形光晕-2」，保留透明度并在采样时柔化四边 |
+| **sparkle.png** | 「白蓝星芒闪耀-3」，用于深空亮星及核心微粒 |
+| **nebula-mist.png** | 「透明背景的缭绕星云烟雾-4」，分布于多个世界空间深度 |
+| **photosphere-grain.png**、**deep-space.png** | 内置 ImageGen 补充的光球颗粒纹理与远处天空底图 |
+
+本地贴图位于 **frontend/src/components/KnowledgeUniverse/textures/**。紫色色阶及渲染参数由 **universeConfig.js**、**universeVisuals.js** 与模块 CSS 控制。硬件 WebGL 使用低分辨率高阈值 Bloom。检测到软件 WebGL 时采用局部星体光晕并限制画布内部像素数，以降低每帧渲染开销。
+
+补充素材的生成提示词如下。
+
+- **photosphere-grain.png** Create one production-ready, flat seamless-looking grayscale equirectangular UV diffuse texture for a 3D stellar photosphere. A close-up neutral white/gray solar granulation material map edge to edge, equal overall brightness across its entire rectangle, with a layered network of subtly mottled fine dark intergranular lanes, luminous small pale granules and a few irregular soft filament ridges. Realistic scientific solar photography character, balanced medium spatial contrast so it stays visible on a tiny sphere, and organic variation at two scales. Fill the rectangular image with the material; wide two-to-one if possible. No spherical object, no disk contour, no perspective, no text, no stars, no background, no lens flare, no shadow or directional illumination baked in, no orange color. The WebGL material and dynamic lighting supply all shading and tint.
+- **deep-space.png** Flat equirectangular deep-space background texture for the inside of a WebGL sky sphere, 2:1 panoramic. Near-black charcoal with a very faint cool-neutral olive cast and a few isolated tiny photographic stars, mostly understated soft gray, with 2 or 3 slight warm ivory pinpoints. Very sparse, distributed evenly without conspicuous constellations; dim and quiet so bright foreground 3D objects stand out. Make edges equally dark and longitude-wrap-friendly. No horizon, galaxies, prominent cloud bands, lens flare, large dots, planet, rings, text, grid, border or bright central feature. Subtle professional astronomical observatory aesthetic.
+
 ## 文件与集成
 
 | 文件 | 职责 |

@@ -1,6 +1,8 @@
 import { forceCollide, forceRadial } from 'd3-force-3d';
 import { sceneConfig } from './universeConfig.js';
 
+const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+
 export function seedFor(text) {
   let hash = 2166136261;
   for (const symbol of text) {
@@ -9,9 +11,7 @@ export function seedFor(text) {
   return (hash >>> 0) / 4294967296;
 }
 
-function seededPosition(id, radius) {
-  const height = 2 * seedFor('latitude/' + id) - 1;
-  const angle = Math.PI * 2 * seedFor('longitude/' + id);
+function sphericalPosition(height, angle, radius) {
   const width = Math.sqrt(1 - height * height);
   return {
     x: radius * width * Math.cos(angle),
@@ -20,7 +20,13 @@ function seededPosition(id, radius) {
   };
 }
 
-// Require repeated co-occurrence before showing a spatial cluster.
+function seededPosition(id, radius) {
+  return sphericalPosition(
+    2 * seedFor('latitude/' + id) - 1, Math.PI * 2 * seedFor('longitude/' + id), radius
+  );
+}
+
+// Require repeated co-occurrence before applying a local directional attraction.
 function detectCommunities(nodes, links) {
   const parent = new Map(nodes.map(node => [node.id, node.id]));
   const find = id => {
@@ -28,9 +34,7 @@ function detectCommunities(nodes, links) {
     return id;
   };
   for (const link of links) {
-    if (link.count >= 2 && link.strength >= 0.2) {
-      parent.set(find(link.target), find(link.source));
-    }
+    if (link.count >= 2 && link.strength >= 0.2) parent.set(find(link.target), find(link.source));
   }
   const groups = new Map();
   for (const node of nodes) {
@@ -51,27 +55,43 @@ export function buildLayout(snapshot, previous = []) {
   const oldNodes = new Map(previous.map(node => [node.id, node]));
   const anchors = detectCommunities(snapshot.nodes, snapshot.links);
   const highest = snapshot.core_frequency;
-  const tied = snapshot.nodes.filter(node => node.count === highest).length;
   const nextHighest = snapshot.nodes.find(node => node.count < highest)?.count;
-  const nodes = snapshot.nodes.map(item => {
-    const core = item.count === highest;
-    const inner = !core && (item.count > 1 || item.count === nextHighest && snapshot.nodes.length < 12);
-    const layer = core ? 'core' : inner ? 'inner' : 'outer';
-    const variation = seedFor('radius/' + item.id);
-    const coreSpread = Math.min(118, 38 + Math.cbrt(tied) * 16);
-    const radius = core ? (tied === 1 ? 12 : coreSpread * (0.58 + 0.42 * variation))
-      : inner ? 102 + 48 * variation : 149 + (sceneConfig.radius - 149) * variation;
-    const size = 2.35 + 6.5 * Math.sqrt((item.count - 1) / Math.max(1, highest - 1));
-    const old = oldNodes.get(item.id);
-    const position = old && Number.isFinite(old.x) && Number.isFinite(old.y) && Number.isFinite(old.z)
-      ? { x: old.x, y: old.y, z: old.z } : seededPosition(item.id, radius);
-    return { ...item, ...position, radius, size, layer, anchor: anchors.get(item.id) };
-  });
+  const bands = { core: [], inner: [], outer: [] };
+
+  for (const item of snapshot.nodes) {
+    const layer = item.count === highest ? 'core'
+      : item.count > 1 || (item.count === nextHighest && snapshot.nodes.length < 12) ? 'inner' : 'outer';
+    bands[layer].push(item);
+  }
+
+  const nodes = [];
+  for (const [layer, items] of Object.entries(bands)) {
+    const [inner, outer] = sceneConfig.radiusBands[layer];
+    const order = [...items].sort((a, b) => seedFor('direction/' + a.id) - seedFor('direction/' + b.id));
+    const spin = seedFor(layer) * 2 * Math.PI;
+    for (const [index, item] of order.entries()) {
+      const coverage = (item.count - 1) / Math.max(1, highest - 1);
+      const variation = seedFor('radius/' + item.id);
+      const reach = layer === 'core' ? Math.min(outer, 26 + 17 * Math.cbrt(items.length)) : outer;
+      const radius = layer === 'core' && items.length === 1 ? inner
+        : inner + (reach - inner) * Math.cbrt(0.13 + 0.87 * variation);
+      const size = (highest === 1 ? 5.1 : 2.75 + 10.2 * Math.sqrt(coverage));
+      const old = oldNodes.get(item.id);
+      const position = old && [old.x, old.y, old.z].every(Number.isFinite)
+        ? { x: old.x, y: old.y, z: old.z }
+        : previous.length ? seededPosition(item.id, radius)
+        : sphericalPosition(1 - (2 * index + 1) / items.length, spin + index * goldenAngle, radius);
+      nodes.push({ ...item, ...position, radius, size, layer, anchor: anchors.get(item.id) });
+    }
+  }
+  const rank = new Map(snapshot.nodes.map((node, index) => [node.id, index]));
+  nodes.sort((a, b) => rank.get(a.id) - rank.get(b.id));
 
   const links = snapshot.links.map(link => {
     const orientation = seedFor(link.source + '/' + link.target);
     return {
-      ...link, curvature: (0.14 + 0.21 * orientation) * (orientation > 0.5 ? -1 : 1),
+      ...link,
+      curvature: (0.19 + 0.18 * orientation) * (orientation > 0.5 ? -1 : 1),
       rotation: Math.PI * orientation * 2
     };
   });
@@ -80,17 +100,17 @@ export function buildLayout(snapshot, previous = []) {
 
 export function configureForces(graph) {
   graph.d3Force('center', null);
-  graph.d3Force('charge').strength(-23).distanceMax(260);
+  graph.d3Force('charge').strength(-29).distanceMax(165);
   graph.d3Force('link')
-    .distance(link => 75 + (1 - link.strength) * 76)
-    .strength(link => 0.023 + 0.078 * link.strength);
-  graph.d3Force('radial', forceRadial(node => node.radius).strength(0.36));
-  graph.d3Force('collision', forceCollide(node => node.size + 5).strength(0.8).iterations(2));
+    .distance(link => 111 + (1 - link.strength) * 105)
+    .strength(link => (link.count > 1 ? 0.029 : 0.009) + 0.029 * link.strength);
+  graph.d3Force('radial', forceRadial(node => node.radius).strength(0.73));
+  graph.d3Force('collision', forceCollide(node => node.size + 7.5).strength(0.9).iterations(2));
   let nodes = [];
   const community = alpha => {
     for (const node of nodes) {
       if (!node.anchor || node.layer === 'core') continue;
-      const influence = alpha * 0.015;
+      const influence = alpha * 0.012;
       node.vx += (node.radius * node.anchor.x - node.x) * influence;
       node.vy += (node.radius * node.anchor.y - node.y) * influence;
       node.vz += (node.radius * node.anchor.z - node.z) * influence;
