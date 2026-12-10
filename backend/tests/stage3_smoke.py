@@ -59,6 +59,7 @@ def run():
             initial = check(base, "/recommendations")
             assert initial["updated_at"] is None and initial["mode"] == "latest" and not initial["items"]
             latest = check(base, "/recommendations/refresh", method="POST")
+            assert latest.pop("new_count") == 3
             assert latest["mode"] == "latest" and len(latest["items"]) == 3
             assert all(item["relevance"] is None for item in latest["items"])
             csv = ("title,authors,year,keywords,abstract\n"
@@ -71,6 +72,7 @@ def run():
 
             reranked = check(base, "/recommendations")
             cached = check(base, "/recommendations/refresh", method="POST")
+            assert cached.pop("new_count") == 0
             assert cached["updated_at"].endswith("Z") and cached["mode"] == "personalized"
             assert reranked["updated_at"] == latest["updated_at"] and reranked["items"] == cached["items"]
             assert len(cached["items"]) == 2
@@ -94,6 +96,7 @@ def run():
             assert "倒排索引" in after_delete["items"][0]["matched_keywords"]
 
             refreshed = check(base, "/recommendations/refresh", method="POST")
+            assert refreshed.pop("new_count") == 0
             assert refreshed["items"] == after_delete["items"]
             config.write_text(json.dumps([feeds[0], {"url": f"{feed_base}/disconnected.xml"}]), encoding="utf-8")
             failure = check(base, "/recommendations/refresh", method="POST", status=503)

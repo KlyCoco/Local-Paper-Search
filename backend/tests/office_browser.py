@@ -98,7 +98,7 @@ def verify(page, binding, expected, db_path, backend):
     result = import_selected(page, *expected, failed_name)
     assert (result["imported"], result["failed"]) == (len(expected), 1), result
     items = {item["source_name"]: item for item in result["items"]}
-    rows = page.get_by_role("region", name="逐项导入结果")
+    rows = page.get_by_role("region", name="导入历史")
     for name, item in items.items():
         row = rows.get_by_role("row").filter(has=page.get_by_role("rowheader", name=name, exact=True))
         status = "失败" if name == failed_name else "已导入"

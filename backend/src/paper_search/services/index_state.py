@@ -97,3 +97,37 @@ class IndexState:
             commit_active_changes()
             self._active = batch.next_snapshot
             return self._active
+
+
+class DatabaseIndexState:
+    """Share a complete search index across readers of the same committed library revision."""
+
+    def __init__(
+        self,
+        read_revision: Callable[[], tuple[str, int]],
+        load_snapshot: Callable[[], tuple[tuple[str, int], list[dict]]],
+        analyzer: TermAnalyzer,
+    ):
+        self._read_revision = read_revision
+        self._load_snapshot = load_snapshot
+        self._analyzer = analyzer
+        self._build_lock = Lock()
+        self._active: tuple[tuple[str, int], SearchIndex] | None = None
+
+    def read_index(self) -> SearchIndex:
+        active = self._active
+        if active is not None and active[0] == self._read_revision():
+            return active[1]
+        # Another reader may have completed the rebuild while we waited. Writers never take this lock.
+        with self._build_lock:
+            active = self._active
+            if active is not None and active[0] == self._read_revision():
+                return active[1]
+            while True:
+                revision, records = self._load_snapshot()
+                documents = (Document.from_record(record) for record in records)
+                candidate = build_index(documents, self._analyzer)
+                # A writer may have committed while tokenization ran outside the read transaction.
+                if self._read_revision() == revision:
+                    self._active = (revision, candidate)
+                    return candidate

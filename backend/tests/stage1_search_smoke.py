@@ -150,7 +150,9 @@ def run(preview_output: Path | None = None, *, slides: bool = False) -> None:
             if slides:
                 original_path.rename(work / original_path.name)
                 sync = f"/folders/{binding['folder_id']}/sync"
-                assert expect_json(base, sync, method="POST") == {"versioned": 0, "trashed": 1}
+                assert expect_json(base, sync, method="POST") == {
+                    "versioned": 0, "trashed": 1, "failed": 0, "failures": [],
+                }
                 assert expect_json(base, "/search?" + urlencode(deck_filters))["total"] == 0
                 check_export(base, deck_filters, [])
                 assert request(base.removesuffix("/api/v1"), hit["preview_url"])[0] == 404

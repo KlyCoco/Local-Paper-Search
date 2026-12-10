@@ -207,6 +207,7 @@ def run():
         assert paper["status"] == "imported"
         # Reproduce the populated first-stage schema before the server starts its migration.
         with db.connect(write=True) as connection:
+            connection.execute("DROP TRIGGER trg_search_meta_papers_upd")
             connection.execute("ALTER TABLE papers DROP COLUMN deleted_at")
         context = os.environ | {"PAPER_SEARCH_DB": str(db.path), "PYTHONPATH": str(ROOT / "backend" / "src"),
                                 "PYTHONUTF8": "1"}

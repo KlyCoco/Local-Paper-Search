@@ -10,7 +10,7 @@ import pymupdf
 from paper_search.database import Database
 from paper_search.errors import ImportFailure
 from paper_search.services.documents import Document
-from paper_search.services.extraction import extract_pdf
+from paper_search.services.extraction import extract_pdf, reread_scan_line
 from paper_search.services.importer import Importer
 from paper_search.services.index import build_index
 from paper_search.services.search import search, SearchQuery
@@ -53,6 +53,18 @@ class ScanSearchTests(unittest.TestCase):
                 self.assertEqual([s["page"] for s in record["text_segments"]], [1, 3])
                 with self.assertRaisesRegex(ImportFailure, "整篇.*第 1 页.*" + reason):
                     extract_pdf(scanned_pdf(mixed=False), "pdf_page", ocr=True)
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "Optional OCR arrays unavailable")
+    def test_line_retry_only_accepts_one_inserted_capital(self):
+        import numpy as np
+
+        crop = np.zeros((20, 100, 3), dtype=np.uint8)
+        first = "DATA ARCHVE"
+        for candidate, expected in (("DATA ARCHIVE", "DATA ARCHIVE"), ("DATA HIVE", first),
+                                    ("DATS ARCHIVE", first), ("DATA ARCH1VE", first)):
+            with self.subTest(candidate=candidate):
+                self.assertEqual(reread_scan_line(first, crop, lambda _: ([[[], candidate, 1.0]], None)), expected)
+        self.assertEqual(reread_scan_line(first, crop, lambda _: ([], None)), first)
 
     @unittest.skipUnless(importlib.util.find_spec("rapidocr_onnxruntime"), "RapidOCR unavailable")
     def test_real_scan_matches_whole_words_only(self):

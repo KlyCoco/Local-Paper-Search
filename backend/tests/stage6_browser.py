@@ -212,8 +212,9 @@ def import_selected(page, *names):
     with page.expect_response(lambda value: value.url.endswith("/api/v1/imports/progress")) as response:
         page.get_by_role("button", name=f"导入所选文件（{len(names)}）").click()
     assert response.value.ok
+    result = json.loads(response.value.text().splitlines()[-1])["result"]
     expect(page.get_by_role("heading", name="逐项导入结果")).to_be_visible()
-    return json.loads(response.value.text().splitlines()[-1])["result"]
+    return result
 
 
 def exercise(page, binding, pdf, v1, v2, config, feed_url):
@@ -222,7 +223,7 @@ def exercise(page, binding, pdf, v1, v2, config, feed_url):
     selection = "**/api/v1/folders/select"
     page.route(selection, lambda route: route.fulfill(json=binding))
     with page.expect_response(lambda value: value.url.endswith("/api/v1/folders/select")) as selected:
-        page.get_by_role("button", name="绑定资料目录").click()
+        page.get_by_role("button", name="更换资料目录").click()
     assert selected.value.request.method == "POST"
     expect(page.get_by_text(binding["display_path"], exact=True)).to_be_visible()
     expect(page.get_by_role("checkbox", name=pdf.name)).to_be_visible()

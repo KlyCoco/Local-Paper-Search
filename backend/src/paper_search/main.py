@@ -26,11 +26,10 @@ from paper_search.api.search import create_search_router
 from paper_search.api.stats import create_stats_router
 from paper_search.database import Database
 from paper_search.errors import LibraryError
-from paper_search.services.documents import Document
 from paper_search.services.extraction import MAX_PREVIEW_SCALE, MIN_PREVIEW_SCALE, render_preview
 from paper_search.services.folders import pick_folder
 from paper_search.services.importer import Importer, batch_result, folder_inventory
-from paper_search.services.index import SearchIndex, build_index
+from paper_search.services.index_state import DatabaseIndexState
 from paper_search.services.lifecycle import Lifecycle
 from paper_search.services.metadata_backfill import MetadataBackfill
 from paper_search.services.terms import TermAnalyzer
@@ -77,9 +76,7 @@ def create_app(database: Database | None = None) -> FastAPI:
     lifecycle = Lifecycle(database)
     analyzer = TermAnalyzer.from_file(SEARCH_SYNONYMS)
 
-    def read_search_index() -> SearchIndex:
-        documents = (Document.from_record(record) for record in database.search_records())
-        return build_index(documents, analyzer)
+    index_state = DatabaseIndexState(database.search_revision, database.search_snapshot, analyzer)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -221,8 +218,8 @@ def create_app(database: Database | None = None) -> FastAPI:
                         headers={"Cache-Control": "private, max-age=300"})
 
     api.include_router(create_paper_batch_router(database, lifecycle))
-    api.include_router(create_search_router(read_search_index))
-    api.include_router(create_related_router(read_search_index))
+    api.include_router(create_search_router(index_state.read_index))
+    api.include_router(create_related_router(index_state.read_index))
     api.include_router(create_stats_router(database))
     api.include_router(create_recommendations_router(database, analyzer))
     api.include_router(create_arxiv_router(database, importer))

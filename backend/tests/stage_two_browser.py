@@ -1,5 +1,6 @@
 """Acceptance for stage two through Edge, real files and live public arXiv feeds."""
 
+import argparse
 import base64
 import json
 import os
@@ -31,11 +32,13 @@ def import_dropped(page, files):
     events = [json.loads(line) for line in response.value.text().splitlines()]
     assert [event["current"] for event in events if event.get("current")] == [name for name, _ in files]
     assert [event["done"] for event in events if not event.get("current") and "done" in event] == list(range(1, len(files) + 1))
-    expect(page.locator(".library-import-progress progress")).to_have_attribute("value", str(len(files)))
+    completed = [event for event in events if event.get("items")]
+    assert [event["total"] for event in completed] == [len(files)] * len(files)
+    expect(page.get_by_role("region", name="导入历史").get_by_role("heading", name="逐项导入结果")).to_be_visible()
     return events[-1]["result"]
 
 
-def check_discovery(page):
+def check_discovery(page, feed):
     page.goto("/recommendations")
     page.get_by_role("button", name="订阅与研究兴趣管理").click()
     expect(page.get_by_text("从本地文献提取")).to_be_visible()
@@ -44,23 +47,21 @@ def check_discovery(page):
     page.get_by_label("兴趣 1", exact=True).fill(INTEREST)
     page.get_by_role("button", name="删除订阅").first.click()
     page.get_by_role("button", name="添加订阅").click()
-    page.get_by_label("订阅地址 1").fill(FEED)
+    page.get_by_label("订阅地址 1").fill(feed)
     page.get_by_label("名称", exact=True).fill("arXiv IR")
     page.get_by_label("启用", exact=True).uncheck()
-    page.get_by_role("button", name="保存发现设置").click()
-    expect(page.get_by_text("设置已保存。", exact=False)).to_be_visible()
+    def save_feeds():
+        with page.expect_response("**/recommendations/refresh", timeout=45_000) as refreshed:
+            with page.expect_response("**/recommendations/settings") as saved:
+                page.get_by_role("button", name="保存发现设置").click()
+            assert saved.value.request.method == "PUT" and saved.value.ok
+        expect(page.get_by_role("status").filter(has_text="订阅已保存")).to_be_visible()
+        return refreshed.value
 
-    def refresh():
-        with page.expect_response("**/recommendations/refresh", timeout=35_000) as response:
-            page.get_by_role("button", name="刷新推荐").click()
-        return response.value
-
-    assert refresh().json()["no_enabled_feeds"]
+    assert save_feeds().json()["no_enabled_feeds"]
     page.get_by_label("启用", exact=True).check()
-    page.get_by_role("button", name="保存发现设置").click()
-    expect(page.get_by_text("设置已保存。", exact=False)).to_be_visible()
+    response = save_feeds()
     page.get_by_role("button", name="最新文献").click()
-    response = refresh()
     cache = response.json()
     assert response.ok and cache["fetched_count"] > 0 and cache["latest_items"], cache
     assert any("手动设置" in item["reason"] for item in cache["items"]), cache["items"]
@@ -84,10 +85,8 @@ def check_discovery(page):
     expect(page.get_by_label("兴趣 1", exact=True)).to_have_value(INTEREST)
     page.get_by_role("button", name="添加订阅").click()
     page.get_by_label("订阅地址 2").fill("http://127.0.0.1:1/unavailable.xml")
-    page.get_by_role("button", name="保存发现设置").click()
-    expect(page.get_by_text("设置已保存。", exact=False)).to_be_visible()
+    assert save_feeds().status == 503
     page.get_by_role("button", name="最新文献").click()
-    assert refresh().status == 503
     expect(page.get_by_role("alert")).to_contain_text("仍显示上次成功更新")
     expect(page.locator("article")).to_have_count(len(cache["latest_items"]))
     print(f"PASS RSS: {cache['fetched_count']} real articles; favorite, interest, source toggle, download-and-import, offline cache",
@@ -110,7 +109,7 @@ def check_dashboard(page):
     print("PASS dashboard and actual benchmark " + json.dumps(result, ensure_ascii=False), flush=True)
 
 
-def run():
+def run(feed=FEED):
     expect.set_options(timeout=15_000)
     with TemporaryDirectory(prefix="stage-two-", dir=ROOT / "data") as temp, sync_playwright() as pw:
         work = Path(temp)
@@ -131,13 +130,19 @@ def run():
                 result = import_dropped(page, [(name, pdf), ("same-name-test.pdf", pdf), ("damaged.pdf", b"Broken PDF")])
                 assert (result["imported"], result["skipped"], result["failed"]) == (1, 1, 1), result
                 expect(page.get_by_label("查看导入批次")).to_contain_text("最近一次")
+                (folder / "pending.txt").write_text("Awaiting import", encoding="utf-8")
+                page.get_by_role("button", name="刷新文件列表").click()
+                inventory = page.locator(".library-file-list")
+                expect(inventory.get_by_role("checkbox")).to_have_count(2)
                 page.get_by_role("button", name="全选当前列表").click()
                 expect(page.get_by_role("button", name="导入所选文件（2）")).to_be_enabled()
-                page.get_by_role("button", name="反选当前列表").click()
-                expect(page.get_by_role("button", name="导入所选文件（0）")).to_be_disabled()
-                page.get_by_role("button", name="全选当前列表").click()
-                page.get_by_role("button", name="取消选择").click()
-                expect(page.get_by_role("button", name="导入所选文件（0）")).to_be_disabled()
+                page.get_by_role("button", name="全选未导入文件").click()
+                expect(inventory.get_by_role("checkbox", name="pending.txt")).to_be_checked()
+                expect(inventory.get_by_role("checkbox", name=name, exact=True)).not_to_be_checked()
+                expect(page.get_by_role("button", name="导入所选文件（1）")).to_be_enabled()
+                page.locator("section").filter(has=inventory).get_by_role("button", name="取消选择").click()
+                expect(inventory.locator("input:checked")).to_have_count(0)
+                expect(page.get_by_role("button", name="导入所选文件", exact=False)).to_have_count(0)
                 page.get_by_role("link", name="详情与版本").click()
                 page.get_by_role("button", name="编辑元数据").click()
                 page.get_by_label("年份").fill("2019")
@@ -147,7 +152,7 @@ def run():
                 assert page.request.get("/api/v1/search?q=phaseverified&mode=exact").json()["total"] == 1
                 assert {"year": 2019, "count": 1} in page.request.get("/api/v1/stats").json()["yearly"]
                 print("PASS real PDF drop, duplicate skip, failed file, real progress, batch, bulk selection, edit/search/stats", flush=True)
-                check_discovery(page)
+                check_discovery(page, feed)
                 check_dashboard(page)
                 page.close()
             with service(environment, work / "restarted.log") as backend, frontend(backend, work / "web-restarted.log") as origin:
@@ -155,7 +160,7 @@ def run():
                 page.goto("/recommendations")
                 page.get_by_role("button", name="订阅与研究兴趣管理").click()
                 expect(page.get_by_label("兴趣 1", exact=True)).to_have_value(INTEREST)
-                expect(page.get_by_label("订阅地址 1")).to_have_value(FEED)
+                expect(page.get_by_label("订阅地址 1")).to_have_value(feed)
                 page.get_by_role("navigation", name="文献发现视图").get_by_role("button", name="收藏", exact=True).click()
                 expect(page.locator("article")).to_have_count(1)
                 print("PASS restart retained settings, favorites and SQLite library", flush=True)
@@ -164,4 +169,6 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--feed", default=FEED, help="arXiv RSS or Atom URL for the discovery check")
+    run(parser.parse_args().feed)

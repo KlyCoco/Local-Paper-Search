@@ -122,6 +122,82 @@ CREATE TABLE IF NOT EXISTS discovery_favorites (
 );
 """
 
+SEARCH_INDEX_META_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS search_index_meta (
+        meta_id INTEGER PRIMARY KEY CHECK (meta_id = 1),
+        instance_id TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS trg_search_meta_papers_ins
+    AFTER INSERT ON papers
+    BEGIN
+        UPDATE search_index_meta SET revision = revision + 1 WHERE meta_id = 1;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_search_meta_papers_del
+    AFTER DELETE ON papers
+    BEGIN
+        UPDATE search_index_meta SET revision = revision + 1 WHERE meta_id = 1;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_search_meta_papers_upd
+    AFTER UPDATE OF paper_id, source_name, source_path, source_row, title, authors, year, keywords, abstract, deleted_at ON papers
+    WHEN OLD.paper_id IS NOT NEW.paper_id
+      OR OLD.source_name IS NOT NEW.source_name
+      OR OLD.source_path IS NOT NEW.source_path
+      OR OLD.source_row IS NOT NEW.source_row
+      OR OLD.title IS NOT NEW.title
+      OR OLD.authors IS NOT NEW.authors
+      OR OLD.year IS NOT NEW.year
+      OR OLD.keywords IS NOT NEW.keywords
+      OR OLD.abstract IS NOT NEW.abstract
+      OR OLD.deleted_at IS NOT NEW.deleted_at
+    BEGIN
+        UPDATE search_index_meta SET revision = revision + 1 WHERE meta_id = 1;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_search_meta_versions_ins
+    AFTER INSERT ON versions
+    BEGIN
+        UPDATE search_index_meta SET revision = revision + 1 WHERE meta_id = 1;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_search_meta_versions_del
+    AFTER DELETE ON versions
+    BEGIN
+        UPDATE search_index_meta SET revision = revision + 1 WHERE meta_id = 1;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_search_meta_versions_upd
+    AFTER UPDATE OF paper_id, version, text_status, page_count, snapshot, preview_pdf ON versions
+    WHEN OLD.paper_id IS NOT NEW.paper_id
+      OR OLD.version IS NOT NEW.version
+      OR OLD.text_status IS NOT NEW.text_status
+      OR OLD.page_count IS NOT NEW.page_count
+      OR (OLD.snapshot IS NULL) != (NEW.snapshot IS NULL)
+      OR (OLD.preview_pdf IS NULL) != (NEW.preview_pdf IS NULL)
+    BEGIN
+        UPDATE search_index_meta SET revision = revision + 1 WHERE meta_id = 1;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_search_meta_segments_ins
+    AFTER INSERT ON text_segments
+    BEGIN
+        UPDATE search_index_meta SET revision = revision + 1 WHERE meta_id = 1;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_search_meta_segments_del
+    AFTER DELETE ON text_segments
+    BEGIN
+        UPDATE search_index_meta SET revision = revision + 1 WHERE meta_id = 1;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_search_meta_segments_upd
+    AFTER UPDATE OF paper_id, version, text, page, kind, location_number, ordinal ON text_segments
+    WHEN OLD.paper_id IS NOT NEW.paper_id
+      OR OLD.version IS NOT NEW.version
+      OR OLD.text IS NOT NEW.text
+      OR OLD.page IS NOT NEW.page
+      OR OLD.kind IS NOT NEW.kind
+      OR OLD.location_number IS NOT NEW.location_number
+      OR OLD.ordinal IS NOT NEW.ordinal
+    BEGIN
+        UPDATE search_index_meta SET revision = revision + 1 WHERE meta_id = 1;
+    END""",
+)
+
 CURRENT_PAPERS = """
 SELECT p.*, v.version, v.digest, v.text_status, v.page_count, p.source_row IS NULL AS has_file,
        v.page_count > 0 AND (v.preview_pdf IS NOT NULL OR v.snapshot IS NOT NULL) AS has_preview
@@ -212,6 +288,12 @@ class Database:
                     "UPDATE papers SET source_path_key = ? WHERE paper_id = ?",
                     ((canonical_path_key(row["source_path"]), row["paper_id"]) for row in missing_keys),
                 )
+            for statement in SEARCH_INDEX_META_STATEMENTS:
+                connection.execute(statement)
+            connection.execute(
+                "INSERT OR IGNORE INTO search_index_meta (meta_id, instance_id, revision) "
+                "VALUES (1, lower(hex(randomblob(16))), 0)"
+            )
             connection.commit()
         finally:
             connection.close()
@@ -765,25 +847,40 @@ class Database:
             "text_segments": [self._segment_record(row) for row in rows],
         }
 
-    def search_records(self) -> list[dict]:
-        """Return current metadata and text from the same SQLite read snapshot."""
-        with self.connect() as connection:
-            papers = {
-                row["paper_id"]: self._paper_record(row) | {
-                    "text_segments": [], "has_preview": bool(row["has_preview"]),
-                }
-                for row in connection.execute(ACTIVE_PAPERS + "ORDER BY p.paper_id")
+    def _search_records(self, connection: sqlite3.Connection) -> list[dict]:
+        papers = {
+            row["paper_id"]: self._paper_record(row) | {
+                "text_segments": [], "has_preview": bool(row["has_preview"]),
             }
-            segments = connection.execute(
-                f"""WITH current_papers AS ({ACTIVE_PAPERS})
-                    SELECT s.paper_id, s.text, s.page, s.kind, s.location_number
-                    FROM current_papers p
-                    JOIN text_segments s ON s.paper_id = p.paper_id AND s.version = p.version
-                    ORDER BY s.paper_id, s.ordinal"""
-            )
-            for row in segments:
-                papers[row["paper_id"]]["text_segments"].append(self._segment_record(row))
-            return list(papers.values())
+            for row in connection.execute(ACTIVE_PAPERS + "ORDER BY p.paper_id")
+        }
+        segments = connection.execute(
+            f"""WITH current_papers AS ({ACTIVE_PAPERS})
+                SELECT s.paper_id, s.text, s.page, s.kind, s.location_number
+                FROM current_papers p
+                JOIN text_segments s ON s.paper_id = p.paper_id AND s.version = p.version
+                ORDER BY s.paper_id, s.ordinal"""
+        )
+        for row in segments:
+            papers[row["paper_id"]]["text_segments"].append(self._segment_record(row))
+        return list(papers.values())
+
+    @staticmethod
+    def _search_revision(connection: sqlite3.Connection) -> tuple[str, int]:
+        row = connection.execute("SELECT instance_id, revision FROM search_index_meta WHERE meta_id = 1").fetchone()
+        return row["instance_id"], row["revision"]
+
+    def search_revision(self) -> tuple[str, int]:
+        with self.connect() as connection:
+            return self._search_revision(connection)
+
+    def search_snapshot(self) -> tuple[tuple[str, int], list[dict]]:
+        with self.connect() as connection:
+            return self._search_revision(connection), self._search_records(connection)
+
+    def search_records(self) -> list[dict]:
+        with self.connect() as connection:
+            return self._search_records(connection)
 
     def stats_metadata(self) -> tuple[list[Metadata], list[str]]:
         with self.connect() as connection:

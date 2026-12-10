@@ -49,7 +49,29 @@ def ocr_engine():
     return RapidOCR()
 
 
-def restore_scan_spaces(text, box, pixels):
+def reread_scan_line(text, crop, engine):
+    """Accept a second reading only if it recovers exactly one omitted capital."""
+    import numpy as np
+
+    border = max(1, round(crop.shape[0] * 0.2))
+    padded = np.pad(crop, ((border, border), (border, border), (0, 0)), constant_values=255)
+    try:
+        rows, _ = engine(padded)
+    except Exception:
+        logger.debug("OCR 单行复核失败，保留首次识别", exc_info=True)
+        return text
+    if not rows or len(rows) != 1:
+        return text
+    candidate = rows[0][1].strip()
+    if len(candidate) != len(text) + 1:
+        return text
+    pos = next((i for i, (a, b) in enumerate(zip(text, candidate)) if a != b), len(text))
+    if "A" <= candidate[pos] <= "Z" and candidate[pos + 1:] == text[pos:]:
+        return candidate
+    return text
+
+
+def restore_scan_line(text, box, pixels, engine):
     """Recover spaces only when each capital on a horizontal OCR line maps to one ink run."""
     if not re.fullmatch(r"[A-Z]+(?: [A-Z]+)+", text) or not box:
         return text
@@ -62,9 +84,13 @@ def restore_scan_spaces(text, box, pixels):
     if right <= left or bottom <= top or abs(ys[1] - ys[0]) > (bottom - top) * 0.1:
         return text
     raster = np.frombuffer(pixels.samples_mv, dtype=np.uint8).reshape(pixels.height, pixels.width, pixels.n)
-    ink = (raster[top:bottom, left:right, 0] < 140).any(axis=0)
+    crop = raster[top:bottom, left:right]
+    ink = (crop[:, :, 0] < 140).any(axis=0)
     edges = np.flatnonzero(np.diff(ink, prepend=False, append=False))
     letters = text.replace(" ", "")
+    if len(edges) == 2 * (len(letters) + 1):
+        text = reread_scan_line(text, crop, engine)
+        letters = text.replace(" ", "")
     if len(edges) != 2 * len(letters):
         return text
     gaps = edges[2::2] - edges[1:-1:2]
@@ -85,7 +111,7 @@ def ocr_page(page: pymupdf.Page) -> str:
         result, _ = engine(pixels.tobytes("png"))
         if not result:
             raise ImportFailure("OCR 未识别到文字")
-        text = "\n".join(restore_scan_spaces(row[1], row[0], pixels) for row in result).strip()
+        text = "\n".join(restore_scan_line(row[1], row[0], pixels, engine) for row in result).strip()
         if not text:
             raise ImportFailure("OCR 未识别到文字")
         return text
