@@ -7,7 +7,7 @@ from functools import lru_cache
 from types import MappingProxyType
 
 from .documents import Document, Location
-from .terms import TermAnalyzer, Token, normalize_key
+from .terms import TermAnalyzer, Token, normalize_key, normalize_keyword_key
 
 FIELD_WEIGHTS = {"title": 3, "keywords": 3, "abstract": 2, "body": 1}
 
@@ -107,9 +107,9 @@ def build_index(documents: Iterable[Document], analyzer: TermAnalyzer) -> Search
     return build_prepared_index(prepare_documents(documents, analyzer), analyzer)
 
 
-def _add_values(reverse_map, values, paper_id: int):
+def _add_values(reverse_map, values, paper_id: int, normalizer=normalize_key):
     for value in values:
-        key = normalize_key(value)
+        key = normalizer(value)
         if key:
             reverse_map[key].add(paper_id)
 
@@ -132,7 +132,7 @@ def build_prepared_index(prepared: Iterable[PreparedDocument], analyzer: TermAna
         documents[paper_id] = document
         fragments[paper_id] = item.fragments
         _add_values(authors, document.authors, paper_id)
-        _add_values(keywords, document.keywords, paper_id)
+        _add_values(keywords, document.keywords, paper_id, normalize_keyword_key)
 
         counts = defaultdict(Counter)
         references = defaultdict(list)

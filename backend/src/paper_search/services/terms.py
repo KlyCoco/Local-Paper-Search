@@ -33,15 +33,25 @@ STOP_WORDS = frozenset({"的", "了", "是", "一个", "一下", "吗", "呢", "
 NORMAL_UNIT = re.compile(r"\s+|[^\S\r\n]|.", re.DOTALL)
 
 
+KEYWORD_ALIASES: dict[str, str] = {
+    "graph neural networks": "graph neural network",
+}
+
+
 def normalize_key(value: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def normalize_keyword_key(value: str) -> str:
+    key = normalize_key(value)
+    return KEYWORD_ALIASES.get(key, key)
 
 
 def keyword_labels(values):
     """Map comparison keys to the first user-visible spelling, in input order."""
     labels = {}
     for value in values:
-        key = normalize_key(value)
+        key = normalize_keyword_key(value)
         if key:
             labels.setdefault(key, value)
     return labels

@@ -9,7 +9,7 @@ from time import perf_counter_ns
 from .documents import load_samples
 from .index import build_prepared_index, prepare_documents
 from .search import SearchFilters, candidate_ids
-from .terms import TermAnalyzer, normalize_key
+from .terms import TermAnalyzer, normalize_key, normalize_keyword_key
 
 DOCUMENT_COUNT = 10_000
 REPETITIONS = 7
@@ -98,7 +98,7 @@ def run_benchmark(analyzer: TermAnalyzer, dataset_path: Path, *, repetitions: in
         ScanDocument(
             item.document.paper_id, frozenset(token.term for tokens in item.tokens for token in tokens),
             frozenset(normalize_key(value) for value in item.document.authors),
-            frozenset(normalize_key(value) for value in item.document.keywords),
+            frozenset(normalize_keyword_key(value) for value in item.document.keywords),
             item.document.year,
         )
         for item in prepared

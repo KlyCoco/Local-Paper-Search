@@ -8,7 +8,7 @@ from typing import Literal
 from .documents import Document
 from .index import FIELD_WEIGHTS, Posting, SearchIndex
 from .snippets import describe_matches
-from .terms import normalize_key
+from .terms import normalize_key, normalize_keyword_key
 
 
 class InvalidSearchQuery(ValueError):
@@ -25,7 +25,7 @@ class SearchFilters:
     def __post_init__(self):
         if self.year_from is not None and self.year_to is not None and self.year_from > self.year_to:
             raise InvalidSearchQuery("起始年份不能大于结束年份")
-        object.__setattr__(self, "keyword", normalize_key(self.keyword))
+        object.__setattr__(self, "keyword", normalize_keyword_key(self.keyword))
         object.__setattr__(self, "author", normalize_key(self.author))
 
     def matches_year(self, year: int | None) -> bool:
