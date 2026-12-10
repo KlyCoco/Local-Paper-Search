@@ -19,6 +19,7 @@ from typing_extensions import TypedDict
 from paper_search.api.arxiv import create_arxiv_router
 from paper_search.api.benchmarks import create_benchmark_router
 from paper_search.api.import_progress import create_import_progress_router
+from paper_search.api.knowledge_universe import create_knowledge_universe_router
 from paper_search.api.recommendations import create_recommendations_router
 from paper_search.api.paper_batches import create_paper_batch_router
 from paper_search.api.related import create_related_router
@@ -223,6 +224,7 @@ def create_app(database: Database | None = None) -> FastAPI:
     api.include_router(create_search_router(index_state.read_index))
     api.include_router(create_related_router(index_state.read_index))
     api.include_router(create_stats_router(database))
+    api.include_router(create_knowledge_universe_router(database))
     api.include_router(create_recommendations_router(database, analyzer))
     api.include_router(create_arxiv_router(database, importer))
     api.include_router(create_import_progress_router(database, importer))

@@ -10,7 +10,7 @@
           <RouterLink :to="{ name: 'search' }" :class="{ 'library-nav__active': $route.name === 'paper' }">文献检索</RouterLink>
           <RouterLink :to="{ name: 'library' }">文献管理</RouterLink>
           <RouterLink :to="{ name: 'recommendations' }">RSS 推荐</RouterLink>
-          <RouterLink :to="{ name: 'stats' }">统计分析</RouterLink>
+          <RouterLink :to="{ name: 'stats' }" :class="{ 'library-nav__active': $route.name === 'universe' }">统计分析</RouterLink>
         </nav>
       </div>
     </header>

@@ -17,16 +17,15 @@
             </svg>
             标准分析
           </button>
-          <button type="button" class="stats-mode__item stats-mode__item--soon" aria-pressed="false"
-            title="知识宇宙模式即将上线" @click="showUniverseNotice">
+          <RouterLink :to="{ name: 'universe' }" class="stats-mode__item"
+            title="切换到三维文献知识宇宙">
             <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" fill="none"
               stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3" />
               <ellipse cx="12" cy="12" rx="9" ry="4.5" transform="rotate(-28 12 12)" />
             </svg>
             知识宇宙
-            <span class="stats-mode__soon">即将上线</span>
-          </button>
+          </RouterLink>
         </div>
         <button class="ps-btn ps-btn--primary stats-export" type="button" :disabled="exporting"
           aria-label="下载统计 CSV" @click="exportStats">
@@ -311,10 +310,6 @@ function fileTypeOption(rows) {
   };
 }
 
-function showUniverseNotice() {
-  showNotice('知识宇宙模式正在建设中，敬请期待。');
-}
-
 function showNotice(message) {
   notice.value = message;
   clearTimeout(noticeTimer);
@@ -376,18 +371,13 @@ onBeforeUnmount(() => clearTimeout(noticeTimer));
 .stats-mode__item {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 7px 12px; border: 0; border-radius: 7px; background: transparent;
-  font: inherit; font-size: 12.5px; color: #64748b; cursor: pointer;
+  font: inherit; font-size: 12.5px; color: #64748b; cursor: pointer; text-decoration: none;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 .stats-mode__item:is(:hover, :focus-visible) { color: var(--stats-brand-deep); }
 .stats-mode__item.is-active {
   background: #ffffff; color: var(--stats-brand-deep); font-weight: 600;
   box-shadow: 0 1px 3px rgb(15 23 42 / 10%);
-}
-.stats-mode__item--soon { color: #94a3b8; }
-.stats-mode__soon {
-  padding: 1px 5px; border-radius: 999px; background: #e2e8f0;
-  font-size: 9.5px; color: #64748b; letter-spacing: 0;
 }
 .stats-export {
   background: var(--stats-brand); border-color: var(--stats-brand);
@@ -540,7 +530,6 @@ onBeforeUnmount(() => clearTimeout(noticeTimer));
   .stats-head__actions { width: 100%; }
   .stats-mode { flex: 1 1 auto; }
   .stats-mode__item { padding-inline: 9px; }
-  .stats-mode__soon { display: none; }
   .stats-export { flex: 0 0 auto; margin-left: auto; }
   .rank-list { max-height: 300px; }
 }

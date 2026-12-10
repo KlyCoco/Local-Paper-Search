@@ -1,6 +1,5 @@
 """Read-only keyword coverage and co-occurrence for the knowledge universe."""
 
-import json
 from collections import Counter, defaultdict
 from itertools import combinations
 from threading import Lock
@@ -10,7 +9,7 @@ from fastapi import APIRouter, Query
 
 from paper_search.database import Database
 from paper_search.errors import LibraryError
-from paper_search.services.terms import keyword_labels, normalize_keyword_key
+from paper_search.services.terms import normalize_keyword_key
 
 
 class UniverseSnapshot:
@@ -19,14 +18,13 @@ class UniverseSnapshot:
         self.paper_keywords = {}
         self.postings = defaultdict(list)
         spellings = defaultdict(Counter)
-        for row in rows:
-            paper_id = str(row["paper_id"])
-            labels = keyword_labels(json.loads(row["keywords"]))
-            self.papers[paper_id] = {"paper_id": paper_id, "title": row["title"], "year": row["year"]}
+        for paper_id, title, year, _origin, terms in rows:
+            labels = {key: label.strip() for key, label in terms.items()}
+            self.papers[paper_id] = {"paper_id": paper_id, "title": title, "year": year}
             self.paper_keywords[paper_id] = tuple(sorted(labels))
             for key, label in labels.items():
                 self.postings[key].append(paper_id)
-                spellings[key][label.strip()] += 1
+                spellings[key][label] += 1
 
         self.nodes = {
             key: {
@@ -118,12 +116,7 @@ def create_knowledge_universe_router(database: Database) -> APIRouter:
         with lock:
             revision = database.search_revision()
             if revision != cached_revision:
-                with database.connect() as connection:
-                    rows = connection.execute(
-                        "SELECT paper_id, title, year, keywords FROM papers "
-                        "WHERE deleted_at IS NULL ORDER BY paper_id DESC"
-                    ).fetchall()
-                cached_snapshot = UniverseSnapshot(rows)
+                cached_snapshot = UniverseSnapshot(database.keyword_papers())
                 cached_revision = revision
             return f"{revision[0]}:{revision[1]}", cached_snapshot
 

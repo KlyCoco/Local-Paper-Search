@@ -8,6 +8,7 @@ export default createRouter({
     { path: '/search', name: 'search', component: SearchPage },
     { path: '/papers/:paperId(\\d+)', name: 'paper', component: () => import('./views/PaperDetail.vue'), props: true },
     { path: '/stats', name: 'stats', component: () => import('./views/StatsView.vue') },
+    { path: '/universe', name: 'universe', component: () => import('./components/KnowledgeUniverse/KnowledgeUniverse.vue') },
     { path: '/recommendations', name: 'recommendations', component: () => import('./views/RecommendationsView.vue') },
     { path: '/library', name: 'library', component: () => import('./views/LibraryView.vue') },
     { path: '/trash', name: 'trash', component: () => import('./views/TrashView.vue') },

@@ -920,6 +920,17 @@ class Database:
                  *statistics_keywords(row["keywords"], row["metadata_sources"], row["first_page"]))
                 for row in rows]
 
+    def keyword_papers(self):
+        """Paper identity plus the keyword terms shared with the statistical analysis."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"SELECT p.paper_id, p.title, p.year, p.keywords, p.metadata_sources, {KEYWORD_PAGE} AS first_page "
+                "FROM papers p WHERE p.deleted_at IS NULL ORDER BY p.paper_id DESC"
+            ).fetchall()
+        return [(str(row["paper_id"]), row["title"], row["year"],
+                 *statistics_keywords(row["keywords"], row["metadata_sources"], row["first_page"]))
+                for row in rows]
+
     @staticmethod
     def recommendation_papers(connection: sqlite3.Connection) -> list[dict]:
         rows = connection.execute(ACTIVE_PAPERS + "ORDER BY p.paper_id")
