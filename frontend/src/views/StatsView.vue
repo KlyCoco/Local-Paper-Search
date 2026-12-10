@@ -13,11 +13,25 @@
       <span>{{ error }}</span>
       <button class="ps-btn" @click="reload++">重试</button>
     </div>
-    <div v-else class="library-stats-grid">
+    <template v-else>
+    <section class="ps-card library-panel library-stat-summary" aria-label="本地真实文献库">
+      <div><h2>本地文献总量</h2><strong class="ps-tabular">{{ stats.total ?? 0 }} 篇</strong></div>
+      <p class="library-muted">统计当前有效文献，每篇计一次。</p>
+    </section>
+    <div class="library-stats-grid dashboard-grid">
+      <section class="ps-card library-panel library-stat">
+        <h2>文件类型</h2>
+        <ResearchChart v-if="stats.file_types?.length" :option="chartOptions(stats.file_types, 'type', false)" label="文件类型分布" />
+        <p v-else class="library-muted">暂无数据</p>
+        <p v-if="stats.file_types?.length" class="library-muted">{{ stats.file_types.map(row => `${row.type} ${row.count}`).join(' · ') }}</p>
+      </section>
       <section v-for="group in groups" :key="group.key" class="ps-card library-panel library-stat">
         <h2>{{ group.title }}</h2>
         <p v-if="!stats[group.key].length" class="library-muted">暂无数据</p>
-        <table v-else>
+        <ResearchChart v-if="stats[group.key].length" :option="chartOptions(stats[group.key], group.field, group.key === 'yearly')" :label="group.title" />
+        <details v-if="stats[group.key].length" open>
+        <summary>查看数据表</summary>
+        <table>
           <thead><tr><th scope="col">{{ group.column }}</th><th scope="col">文献数</th></tr></thead>
           <tbody>
             <tr v-for="row in stats[group.key]" :key="row[group.field]">
@@ -29,16 +43,20 @@
             </tr>
           </tbody>
         </table>
+        </details>
       </section>
     </div>
+    </template>
     <SearchBenchmarkTable />
   </div>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import SearchBenchmarkTable from '../components/SearchBenchmarkTable.vue';
 import { downloadStats, getStats } from '../api/library.js';
+
+const ResearchChart = defineAsyncComponent(() => import('../components/ResearchChart.vue'));
 
 const groups = [
   { key: 'hot_keywords', field: 'keyword', title: '关键词热度', column: '关键词' },
@@ -75,6 +93,20 @@ function barWidth(count, maximum) {
   return `${100 * count / maximum}%`;
 }
 
+function chartOptions(rows, field, isYear) {
+  const slice = isYear ? rows : rows.slice(0, 8);
+  const labels = slice.map((row) => String(row[field]));
+  if (isYear) {
+    return { tooltip: { trigger: 'axis' }, grid: { left: 38, right: 12, bottom: 28, top: 20 },
+      xAxis: { type: 'category', data: labels }, yAxis: { type: 'value', minInterval: 1 },
+      series: [{ type: 'line', areaStyle: { opacity: 0.1 }, data: slice.map((row) => row.count) }] };
+  }
+  return { tooltip: { trigger: 'axis' }, grid: { left: 115, right: 14, bottom: 24, top: 10 },
+    xAxis: { type: 'value', minInterval: 1 }, yAxis: { type: 'category', inverse: true, data: labels,
+      axisLabel: { width: 100, overflow: 'truncate' } },
+    series: [{ type: 'bar', data: slice.map((row) => row.count) }] };
+}
+
 async function exportStats() {
   exporting.value = true;
   downloadNotice.value = '';
@@ -89,3 +121,12 @@ async function exportStats() {
   }
 }
 </script>
+
+<style scoped>
+.dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.library-stat-summary { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.library-stat-summary h2 { margin-bottom: 5px; }
+.library-stat-summary strong { font-size: 26px; }
+.library-stat details summary { cursor: pointer; margin-block: 8px; }
+@media (max-width: 760px) { .dashboard-grid { grid-template-columns: 1fr; } }
+</style>

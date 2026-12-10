@@ -2,7 +2,7 @@ import csv
 import io
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from paper_search.errors import ImportFailure
 
@@ -19,6 +19,8 @@ class Metadata:
     year: int | None = None
     keywords: tuple[str, ...] = ()
     abstract: str = ""
+    sources: dict[str, dict[str, str]] = field(default_factory=dict, compare=False, repr=False)
+    arxiv_id: str | None = field(default=None, compare=False, repr=False)
 
     def record_text(self) -> str:
         fields = (self.title, "; ".join(self.authors), str(self.year or ""),

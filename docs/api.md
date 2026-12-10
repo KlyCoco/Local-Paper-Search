@@ -16,8 +16,11 @@
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
 | POST /folders/select | 打开本机文件夹选择器 | 200，返回 folder_id、display_path；用户取消返回 204 |
-| GET /folders/{folder_id}/files | 已绑定的目录编号 | 200，返回 items，每项含 relative_path |
+| GET /folders/selected | 无 | 200，返回数据库保存的最近选中目录，尚未绑定时返回空对象 |
+| GET /folders/{folder_id}/files | 已绑定的目录编号 | 200，返回 items，每项含 relative_path、status、version、last_error |
 | POST /papers/import | JSON，见下例；结构化 CSV、TXT 也可用 multipart 的 files 字段批量上传 | 200，返回逐项结果 |
+| POST /imports/progress | JSON 目录选中路径；或 multipart `folder_id` 加 `files` | 200，NDJSON 流返回当前处理文件、已完成文件数、逐项计数及最终批次结果 |
+| GET /imports | page、page_size，可选 folder_id | 200，分页返回导入批次，最近在前。每批含 batch_id、started_at、folder_id、四个结果计数及逐项结果 |
 | POST /folders/{folder_id}/sync | 应用启动或用户点“刷新”时调用 | 200，返回新版本数 versioned 和移入平台回收站的文献数 trashed；目录不可访问返回 503，保留上一次状态 |
 
 **选择受管理原件**
@@ -29,8 +32,12 @@
 - 同一目录绑定、同一规范化路径对应同一篇文件型文献。首次入库为 V1；与当前版内容一致时跳过，内容变化后再次导入或同步时追加版本。不同路径的同名文件各自建档。每版保存原件快照、提取文本和定位信息；新版本解析成功后一起切换当前版本与索引，失败时仍可使用旧版。
 - CSV 每条数据记录对应一篇文献，表头为 `title,authors,year,keywords,abstract`，title 必填，authors 和 keywords 单元格内用半角分号分隔。TXT 模板首个非空行以已知字段开头，每行写 `字段名=值`，记录间留空行；普通 TXT 按文件型文献处理。批量记录保存来源和从 1 起算的记录号，CSV 表头、空行和带引号的字段内换行不占用记录号。同格式、字节相同的批次再次导入时跳过已有记录。批量文件是导入载体，行记录的编辑、删除和恢复在库内进行。浏览器直接上传仅用于这种结构化导入，上传记录的 `source_path` 为 `null`。
 - 文本 PDF 按原页提取，扫描 PDF 的图像页经 OCR 后可检索。PPT/PPTX 按幻灯片提取，旧版 PPT 先转换；DOC/DOCX 生成固定分页预览，普通 TXT、MD 按预览分页。索引和预览共用该版本的页序。缺少转换器、OCR 失败等情况在逐项结果中显示具体原因。
-- PDF 导入会尝试从文档属性和首页文字提取标题、作者、发表年份、摘要及作者关键词。没有可靠信息时，标题沿用文件名，其余字段留空。重复导入内容未变的 PDF 也会尝试补录，保留手工编辑字段和已有非空值（旧版生成的文件名标题可以被识别到的标题替换）。补录不增加原件版本，逐项结果仍为 `skipped`，实际补录时另返回 `metadata_updated: true` 和说明。发表年份不使用 PDF 创建或修改日期。
+- PDF 导入会尝试从文档属性和首页文字提取标题、作者、年份、摘要及作者关键词。标题缺失时沿用文件名。没有可靠依据的作者和年份留空。重复导入内容未变的 PDF 也会尝试补录。补录不增加原件版本，逐项结果仍为 `skipped`，实际补录时另返回 `metadata_updated: true` 和说明。年份不使用 PDF 创建或修改日期。
+- PDF 原文缺少关键词时，使用本地算法从标题与摘要提取短语。首页署名或同一 arXiv 版本的官方记录可补全确认为子集的非人工作者名单。年份优先采用明确的 XMP 或首页发表说明，只有预印本版次日期时会明确标记其含义。
 - 每项 status 为 imported、versioned、skipped 或 failed；批次返回四个同名计数。row 为批量记录号，普通文件或尚未定位到记录的载体错误为 null。失败项通过 `message` 给出原因，`paper_id` 和 `version` 为 null；个别文件或记录失败时保留其余成功项。
+- 目录条目按 SQLite 当前有效版本和原件 SHA-256 判定，`status` 为 `imported`、`not_imported`、`needs_update`、`failed`、`trashed` 或 `unavailable`。`version` 为已入库版本号，无有效版本时为 `null`。原件仍有匹配的有效记录而批量导入存在失败行时，状态为 `imported`，`last_error` 给出第一条失败说明。原件内容修改后，旧版仍可从已入库文献列表打开。
+- 手动批量导入逐文件写入 SQLite 导入历史，浏览器刷新和服务重启后可继续查询。功能上线前未记录的导入尝试无法从版本记录追溯，已有文献的入库状态和版本照常查询。
+- 进度流中的 `total`、`done` 按文件计数，`imported`、`versioned`、`skipped`、`failed` 按导入结果计数，单个 CSV 可产生多条结果。拖拽将文件复制到绑定目录，单文件上限 64 MiB。该入口对内容与现有有效版本完全相同的独立原件跳过重复入库。目录已有同名且内容不同的文件时，新副本会加序号。原路径内容变化仍沿用版本机制。
 - 同步检查已入库的有效文件型文献。原件内容变化并成功解析时追加一版，确认缺失时整篇回收。解析失败保留当前版并记录原因。绑定目录不可访问或扫描失败时返回 503，保留同步前的状态。新增文件通过导入登记，批量记录始终在库内维护。
 
 ```json
@@ -46,8 +53,9 @@
 
 | 方法与路径 | 请求或行为 | 成功响应 |
 | --- | --- | --- |
-| GET /papers | page、page_size | 200，分页列出有效文献，每篇只显示当前版 |
+| GET /papers | page、page_size；可选 q（标题、作者或文件名子串）和 kind（file 或 record） | 200，分页列出有效文献，每篇只显示当前版。`has_preview` 表示能否打开当前版本预览 |
 | GET /papers/{paper_id} | 详情；source_path 供用户核对删除目标 | 200，当前记录，附当前版本的 `text_segments` |
+| POST /papers/metadata/backfill | 可选 `paper_ids` 数组，可选 `external` 布尔值 | 200，按库内当前 PDF 快照批量补全，返回 `updated`、`unchanged`、`failed` 和逐项说明 |
 | PATCH /papers/{paper_id} | JSON，可修改 title、authors、year、keywords、abstract | 200，更新后的文献记录；同步刷新搜索和统计 |
 | GET /papers/{paper_id}/file | 获取当前版原件 | 200，二进制和文件名；批量行记录无独立原件时返回 404 |
 | GET /papers/{paper_id}/versions | 查看历史，最新在前 | 200，items 含 version、created_at、is_current、file_url、page_count |
@@ -69,6 +77,7 @@
 ```
 
 - PATCH 只更新请求中提供的字段。`year` 用 `null` 清空，作者和关键词用空数组清空，摘要用空字符串清空。元数据编辑沿用当前版本号，结构化行的正文片段随元数据更新并保留来源记录号。
+- 详情的 `metadata_sources` 以字段名为键，值含 `kind` 和 `detail`。`kind` 可为 `original`、`generated`、`manual`、`external`、`filename` 或 `legacy`。批量补全读取保存的原件快照，不创建版本。人工填写及人工主动清空的字段保留。`external` 启用时，只向 arXiv 请求原件中明确标注的版本编号，并核对论文标题。
 - `page_count` 是该版本可预览的总页数，结构化记录为 `0`。详情的「阅读原文」默认打开当前版本第 1 页。搜索定位复用命中的版本和页码，翻页时保持同一版本。
 - 平台删除文件型文献时，后端按绑定路径和当前版本的内容核对原件。Windows 确认接收原件后，文献和全部版本一起进入平台回收站。原件在核对时发现不同内容、确认版本过期或 Windows 回收失败时返回错误并保留有效记录。批量行记录仅回收选中的一条，保留 CSV 或模板 TXT 及其他记录。
 - 用户在资源管理器删除受管原件后，启动或刷新时由后端确认文件确实缺失，再整篇回收。目录掉线、无权限或扫描失败时保留记录。回收后从列表、搜索、统计、关联图和推荐引用中移除；历史版不会自动成为最新版。
@@ -149,7 +158,7 @@
 | 方法与路径 | 约定 |
 | --- | --- |
 | GET /papers/{paper_id}/related | 返回所选文献及有共同关键词的邻居。limit 默认 10，上限 50，按共同关键词数降序，同分按编号升序 |
-| GET /stats | 返回下例三个数组。关键词和作者按数量降序，年份按升序；未知年份不参加年度趋势统计 |
+| GET /stats | 返回总量 `total`、文件类型分布 `file_types` 及下例三个数组。关键词和作者按数量降序，年份按升序；未知年份不参加年度趋势统计 |
 | GET /stats/export | 下载全部统计项，UTF-8 CSV 三列为 metric、label、count；metric 对应下例三个数组名 |
 
 关联图的 nodes 可直接作为节点，edges 中的 shared_keywords 可作为关联理由。没有邻居时仅返回中心节点和空边数组。
@@ -175,7 +184,7 @@
 
 ```json
 {
-  "document_count": 10000, "index_build_ms": 180.0,
+  "document_count": 10000, "index_build_ms": 180.0, "repetitions": 7,
   "items": [
     {"query":"队列","matches":42,"same_ids":true,"scan_ms":8.0,"index_ms":0.5,"speedup":16.0}
   ]
@@ -186,24 +195,24 @@
 
 ## 领域动态
 
-`GET /recommendations` 读取上次成功刷新的缓存。`POST /recommendations/refresh` 无需请求体，拉取配置的 RSS 订阅源并在本机用有效文献当前版本的关键词匹配标题和摘要。匹配前统一 Unicode 形式、大小写和空白，按子串匹配。同一文章链接合并命中关键词和关联文献，优先保留发布日期较新的命中条目，时间相同则按订阅配置和条目出现顺序保留。链接去重忽略片段、主机大小写和默认端口，保留路径和查询参数。
+`GET /recommendations/settings` 返回自动提取和手动兴趣、订阅 URL、名称及启用状态。`PUT /recommendations/settings` 保存 `interests` 与 `feeds`，仅启用源参加刷新。`PUT /recommendations/favorite` 接受 `{"url":"…","enabled":true}`，成功返回 204。主响应附有 `latest_items`、`fetched_count` 和 `favorites`，最新列表按发布时间显示。`POST /arxiv/import` 下载原始 PDF 后走现有导入流程，使用最近绑定的目录并记录批次。
 
-结果依次按命中关键词数量降序、发布日期降序、文章链接升序排列，未知日期在同命中数的有日期项之后。两个接口最多返回 20 条，相关文献按 `paper_id` 升序。首次读取没有缓存时，`updated_at` 为 `null`，`items` 为空。
+`POST /arxiv/download` 接受 `{"identifier":"1810.04805"}`，也可传入带 `vN` 的编号或 arXiv 官方摘要页/PDF 链接。成功时返回原始 PDF 和 UTF-8 下载文件名。标题取自 arXiv 元数据，清理文件名字符并截断过长标题，末尾保留请求编号。标题不可用时使用编号。编号无效返回 422，PDF 获取失败返回 404 或 502。
 
-```json
-{
-  "updated_at": "2026-12-09T08:00:00Z",
-  "items": [
-    {
-      "title": "An introduction to inverted indexes",
-      "url": "https://example.org/articles/inverted-indexes",
-      "source": "示例订阅源",
-      "published_at": "2026-12-08T10:00:00Z",
-      "matched_keywords": ["倒排索引"],
-      "related_papers": [{"paper_id":17,"title":"信息检索课件"}]
-    }
-  ]
-}
-```
+下载元数据按 PDF 的 SHA-256 保存在本地。随后从绑定目录导入该文件时，标题、作者和摘要可与同一份 PDF 关联，文件重命名仍可匹配；来源文件名、库内版本号和原始 PDF 字节照常保存。匹配时文献详情附有 `arxiv` 元数据，版本列表可返回 `arxiv_id`。其中 `doi` 为上游提供的 DOI（可缺省），`arxiv_doi` 为 arXiv DOI。已存在的手工元数据不会因重新导入而被覆盖。
 
-发布日期未知时 `published_at` 为 `null`。任一订阅源拉取或解析失败时，刷新返回 503 和错误码 `feed_unavailable`，最后成功的缓存和时间保持不变。读取缓存时会校验文献仍有效、关键词仍匹配，移除已回收的引用和无关联的文章。前端收到刷新失败后可以调用 `GET /recommendations` 读取这份缓存。订阅配置、可复制的请求和实测响应见 [第三阶段 RSS 验收](stage-3-rss.md)。
+`GET /recommendations` 读取上次成功获取的订阅条目，按当前有效文献重新计算推荐。`POST /recommendations/refresh` 无需请求体，拉取并缓存真实 RSS 或 Atom 条目。默认订阅 arXiv 的 `cs.IR`、`cs.CL`、`cs.LG`、`stat.ML`，可以用 `PAPER_SEARCH_RSS_FEEDS` 覆盖配置。两者返回 `updated_at`、`mode`（`personalized` 或 `latest`）和最多 20 条 `items`。首次读取没有缓存时，`updated_at` 为 `null`，`items` 为空。空库时页面会自动发起首次刷新。
+
+| 条目字段 | 说明 |
+| --- | --- |
+| `title`、`url`、`source` | 标题、来源原文 HTTP(S) 链接、订阅源名称 |
+| `authors`、`categories` | 作者和研究分类字符串数组，来源未提供时为空 |
+| `abstract`、`published_at` | 摘要缺失时为空字符串，发布日期未知时为 `null`。arXiv RSS 日期表示公告日期，跨分类公告和修订也可能产生新的公告日期 |
+| `relevance`、`reason` | 0 至 1 的余弦相似度及推荐理由。空库时 `relevance` 为 `null` |
+| `matched_keywords`、`related_papers` | 最多 5 个关键词或共现词、最多 3 条有效的本地关联文献（`paper_id`、`title`），关联文献按相似度降序，同分按编号升序 |
+
+个性化模式复用检索分词器和字段权重，对本地有效文献的标题、摘要及关键词，与订阅条目的标题及摘要统一计算 TF-IDF。推荐分数取与任一库内文献的最高余弦相似度，低于 0.08 的条目和与库内标题完全相同的条目不返回。按分数降序，同分按发布日期降序、链接升序排序。空库时按日期和链接展示最新订阅，未知日期排在有日期的条目之后。
+
+同一 arXiv 编号的版本链接、摘要页和 PDF 链接合并，原文链接统一指向 arXiv 摘要页。其他来源按链接去重，忽略片段、主机大小写和默认端口，保留路径和查询参数。重复时优先保留日期较新的记录，同日期沿用订阅配置和条目出现顺序。刷新响应中的 `new_count` 是本次去重后相较上次缓存新增的论文数。没有获取到条目时返回 0。
+
+任一订阅源拉取或解析失败时，刷新返回 503 和错误码 `feed_unavailable`，保留缓存及其原时间。默认源无公告且尚无缓存时，使用 arXiv 官方 Atom 接口获取最近投稿。订阅和回退均无条目时，刷新额外返回 `no_new_items: true`，并保留已有缓存。缓存位于本机 SQLite，读取过程无需访问网络。库内导入、编辑、回收或恢复后均按最新元数据处理。订阅配置和复现步骤见 [第三阶段 RSS 验收](stage-3-rss.md)。

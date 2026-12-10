@@ -116,4 +116,5 @@ def run_benchmark(analyzer: TermAnalyzer, dataset_path: Path, *, repetitions: in
             lambda: candidate_ids(index, terms=terms, mode="exact", filters=query.filters),
             repetitions,
         ))
-    return {"document_count": len(index.documents), "index_build_ms": build_ms, "items": items}
+    return {"document_count": len(index.documents), "index_build_ms": build_ms,
+            "repetitions": repetitions, "items": items}

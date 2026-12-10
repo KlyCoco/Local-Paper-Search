@@ -11,6 +11,7 @@
         <div>
           <p class="library-context">文献详情 <span>／</span> #{{ paper.paper_id }}</p>
           <h1>{{ paper.title }}</h1>
+          <MetadataSource :source="paper.metadata_sources?.title" />
         </div>
         <div class="library-actions">
           <RouterLink v-if="paper.page_count > 0" class="ps-btn ps-btn--primary" :to="readerRoute(paper.version, 1)">阅读原文</RouterLink>
@@ -77,17 +78,25 @@
         <section class="ps-card library-panel" aria-labelledby="metadata-heading">
           <h2 id="metadata-heading">文献资料</h2>
           <dl class="library-metadata">
-            <dt>作者</dt><dd>{{ paper.authors.join('、') || '未填写' }}</dd>
-            <dt>年份</dt><dd>{{ paper.year ?? '未填写' }}</dd>
+            <dt>作者</dt><dd>{{ paper.authors.join('、') || '未填写' }}<MetadataSource :source="paper.metadata_sources?.authors" /></dd>
+            <dt>年份</dt><dd>{{ paper.year ?? '未填写' }}<MetadataSource :source="paper.metadata_sources?.year" /></dd>
             <dt>关键词</dt>
-            <dd v-if="paper.keywords.length" class="library-keywords">
-              <span v-for="(keyword, index) in paper.keywords" :key="index" class="ps-badge ps-badge--primary">{{ keyword }}</span>
+            <dd>
+              <div v-if="paper.keywords.length" class="library-keywords">
+                <span v-for="(keyword, index) in paper.keywords" :key="index" class="ps-badge ps-badge--primary">{{ keyword }}</span>
+              </div>
+              <template v-else>未填写</template>
+              <MetadataSource :source="paper.metadata_sources?.keywords" />
             </dd>
-            <dd v-else>未填写</dd>
             <dt>来源</dt><dd>{{ paper.source_name || '未填写' }}</dd>
+            <template v-if="paper.arxiv">
+              <dt>arXiv</dt><dd>{{ paper.arxiv.identifier }}</dd>
+              <dt>DOI</dt><dd>{{ paper.arxiv.doi || paper.arxiv.arxiv_doi }}</dd>
+            </template>
           </dl>
           <h3>摘要</h3>
           <p class="library-abstract">{{ paper.abstract || '暂无摘要' }}</p>
+          <MetadataSource :source="paper.metadata_sources?.abstract" />
         </section>
         <section class="ps-card library-panel" aria-labelledby="versions-heading">
           <h2 id="versions-heading">版本记录</h2>
@@ -97,10 +106,15 @@
               <div>
                 <strong>V{{ entry.version }}</strong>
                 <span v-if="entry.is_current" class="ps-badge ps-badge--primary">当前版</span>
+                <span v-if="entry.arxiv_id" class="ps-badge">arXiv {{ entry.arxiv_id }}</span>
                 <time :datetime="entry.created_at">{{ formatLibraryDate(entry.created_at) }}</time>
               </div>
-              <a v-if="resolveLibraryLink(entry.file_url)" :href="resolveLibraryLink(entry.file_url)" class="ps-btn"
-                 :aria-label="`下载 V${entry.version} 原件`">下载原件</a>
+              <div class="library-actions">
+                <RouterLink v-if="entry.page_count" :to="readerRoute(entry.version, 1)" class="ps-btn"
+                            :aria-label="`预览 V${entry.version} 原件`">预览</RouterLink>
+                <a v-if="resolveLibraryLink(entry.file_url)" :href="resolveLibraryLink(entry.file_url)" class="ps-btn"
+                   :aria-label="`下载 V${entry.version} 原件`">下载原件</a>
+              </div>
             </li>
           </ol>
         </section>
@@ -114,6 +128,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import RelatedPapers from '../components/RelatedPapers.vue';
+import MetadataSource from '../components/MetadataSource.vue';
 import { deletePaper, getPaper, getVersions, resolveLibraryLink, updatePaper } from '../api/library.js';
 import { formatLocationLabel } from '../utils/location.js';
 import { formatLibraryDate } from '../utils/library-date.js';

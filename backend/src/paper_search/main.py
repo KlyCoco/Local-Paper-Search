@@ -1,9 +1,10 @@
 import json
 import logging
 import sqlite3
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path as FilePath
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, FastAPI, Path, Query, Request, Response
@@ -15,7 +16,9 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 from typing_extensions import TypedDict
 
+from paper_search.api.arxiv import create_arxiv_router
 from paper_search.api.benchmarks import create_benchmark_router
+from paper_search.api.import_progress import create_import_progress_router
 from paper_search.api.recommendations import create_recommendations_router
 from paper_search.api.related import create_related_router
 from paper_search.api.search import create_search_router
@@ -24,10 +27,11 @@ from paper_search.database import Database
 from paper_search.errors import LibraryError
 from paper_search.services.documents import Document
 from paper_search.services.extraction import render_preview
-from paper_search.services.folders import list_files, pick_folder
-from paper_search.services.importer import Importer, batch_result
+from paper_search.services.folders import pick_folder
+from paper_search.services.importer import Importer, batch_result, folder_inventory
 from paper_search.services.index import SearchIndex, build_index
 from paper_search.services.lifecycle import Lifecycle
+from paper_search.services.metadata_backfill import MetadataBackfill
 from paper_search.services.terms import TermAnalyzer
 
 MAX_ID = 2**63 - 1
@@ -35,7 +39,7 @@ PositivePath = Annotated[int, Path(ge=1, le=MAX_ID)]
 PositivePage = Annotated[int, Query(ge=1)]
 PageSize = Annotated[int, Query(ge=1, le=100)]
 logger = logging.getLogger(__name__)
-BACKEND = FilePath(__file__).resolve().parents[2]
+BACKEND = FilePath(sys._MEIPASS) / "backend" if getattr(sys, "frozen", False) else FilePath(__file__).resolve().parents[2]
 SEARCH_SYNONYMS = BACKEND / "resources/synonyms.json"
 BENCHMARK_DATASET = BACKEND.parent / "data/generated/papers_10000.json"
 
@@ -45,6 +49,11 @@ class ManagedImport(BaseModel):
 
     folder_id: Annotated[StrictInt, Field(ge=1, le=MAX_ID)]
     relative_paths: Annotated[list[Annotated[str, Field(min_length=1)]], Field(min_length=1)]
+
+
+class MetadataCompletion(BaseModel):
+    paper_ids: list[Annotated[StrictInt, Field(ge=1, le=MAX_ID)]] | None = None
+    external: bool = False
 
 
 @with_config(ConfigDict(extra="forbid", strict=True))
@@ -63,6 +72,7 @@ def error_response(status: int, code: str, message: str, headers: dict | None = 
 def create_app(database: Database | None = None) -> FastAPI:
     database = database or Database()
     importer = Importer(database)
+    metadata_backfill = MetadataBackfill(database)
     lifecycle = Lifecycle(database)
     analyzer = TermAnalyzer.from_file(SEARCH_SYNONYMS)
 
@@ -105,7 +115,18 @@ def create_app(database: Database | None = None) -> FastAPI:
 
     @api.get("/folders/{folder_id}/files")
     def folder_files(folder_id: PositivePath):
-        return {"items": [{"relative_path": path} for path in list_files(database.get_folder(folder_id))]}
+        return {"items": folder_inventory(database, folder_id)}
+
+    @api.get("/folders/selected")
+    def selected_folder():
+        return database.selected_folder()
+
+    @api.get("/imports")
+    def import_history(page: PositivePage = 1, page_size: PageSize = 20,
+                       folder_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None):
+        history = database.import_history(folder_id, page, page_size)
+        history["items"] = [batch | batch_result(batch["items"]) for batch in history["items"]]
+        return history
 
     @api.post("/folders/{folder_id}/sync")
     def sync_folder(folder_id: PositivePath):
@@ -133,16 +154,24 @@ def create_app(database: Database | None = None) -> FastAPI:
                     uploads = form.getlist("files")
                     if not uploads or any(not isinstance(upload, UploadFile) for upload in uploads):
                         raise LibraryError("invalid_parameters", "请通过 multipart 的 files 字段上传文件")
+                    batch = await run_in_threadpool(database.start_import)
                     for upload in uploads:
-                        items.extend(await run_in_threadpool(importer.upload, upload.filename or "", await upload.read()))
+                        results = await run_in_threadpool(importer.upload, upload.filename or "", await upload.read())
+                        await run_in_threadpool(database.record_import, batch, None, None, results)
+                        items.extend(results)
             except HTTPException as error:
                 raise LibraryError("invalid_parameters", "无法读取 multipart 上传内容") from error
             return batch_result(items)
         raise LibraryError("invalid_parameters", "导入请求须使用 JSON 或 multipart/form-data")
 
     @api.get("/papers")
-    def papers(page: PositivePage = 1, page_size: PageSize = 20):
-        return database.list_papers(page, page_size)
+    def papers(page: PositivePage = 1, page_size: PageSize = 20, q: Annotated[str, Query(max_length=200)] = "",
+               kind: Literal["file", "record"] | None = None):
+        return database.list_papers(page, page_size, q, kind)
+
+    @api.post("/papers/metadata/backfill")
+    def backfill_metadata(options: MetadataCompletion):
+        return metadata_backfill.run(set(options.paper_ids) if options.paper_ids is not None else None, options.external)
 
     @api.get("/papers/{paper_id}")
     def paper(paper_id: PositivePath):
@@ -191,7 +220,9 @@ def create_app(database: Database | None = None) -> FastAPI:
     api.include_router(create_search_router(read_search_index))
     api.include_router(create_related_router(read_search_index))
     api.include_router(create_stats_router(database))
-    api.include_router(create_recommendations_router(database))
+    api.include_router(create_recommendations_router(database, analyzer))
+    api.include_router(create_arxiv_router(database, importer))
+    api.include_router(create_import_progress_router(database, importer))
     api.include_router(create_benchmark_router(analyzer, BENCHMARK_DATASET))
     app.include_router(api)
     return app

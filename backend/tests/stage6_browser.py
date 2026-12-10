@@ -22,10 +22,11 @@ from stage3_smoke import serve_fixtures
 
 
 @contextmanager
-def frontend(backend, log_path):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+def frontend(backend, log_path, *, port=None):
+    if port is None:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
     environment = os.environ | {"PAPER_SEARCH_BACKEND": backend.removesuffix("/api/v1")}
     with log_path.open("wb") as log:
@@ -208,11 +209,11 @@ def run():
 def import_selected(page, *names):
     for name in names:
         page.get_by_role("checkbox", name=name, exact=True).check()
-    with page.expect_response(lambda value: value.url.endswith("/api/v1/papers/import")) as response:
+    with page.expect_response(lambda value: value.url.endswith("/api/v1/imports/progress")) as response:
         page.get_by_role("button", name=f"导入所选文件（{len(names)}）").click()
     assert response.value.ok
     expect(page.get_by_role("heading", name="逐项导入结果")).to_be_visible()
-    return response.value.json()
+    return json.loads(response.value.text().splitlines()[-1])["result"]
 
 
 def exercise(page, binding, pdf, v1, v2, config, feed_url):

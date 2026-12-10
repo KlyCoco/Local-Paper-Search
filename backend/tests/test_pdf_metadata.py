@@ -75,6 +75,20 @@ class PdfMetadataTests(unittest.TestCase):
         self.assertEqual(metadata, Metadata("Real Title from PDF Properties", ("Morgan, Alice",),
                                             keywords=("Explainable AI", "local search")))
 
+    def test_does_not_guess_year_or_authors_from_conflicting_dates_and_file_times(self):
+        metadata = read_pdf_metadata(paper_pdf(front=False, info={
+            "title": "Vision Transformer Methods", "creationDate": "D:20251201",
+        }, xmp="""
+            <description xmlns:dcterms="http://purl.org/dc/terms/">
+              <dcterms:issued>2022-06-09</dcterms:issued>
+              <dcterms:issued>2023-06-09</dcterms:issued>
+            </description>
+        """))
+        self.assertIsNone(metadata.year)
+        self.assertFalse(metadata.authors)
+        self.assertNotIn("year", metadata.sources)
+        self.assertEqual(metadata.sources["keywords"]["kind"], "generated")
+
     def test_reads_author_columns_and_conference_year(self):
         with pymupdf.open() as document:
             page = document.new_page()
@@ -126,6 +140,8 @@ class PdfMetadataTests(unittest.TestCase):
             self.assertEqual(restored["authors"], ["Manual author"])
             self.assertEqual(restored["year"], 2021)
             self.assertEqual(restored["abstract"], "")
+            self.assertEqual(restored["metadata_sources"]["abstract"]["kind"], "manual")
+            self.assertEqual(restored["metadata_sources"]["keywords"]["kind"], "original")
             self.assertEqual(restored["text_segments"], original["text_segments"])
             self.assertEqual(database.snapshot(paper_id, 1)[1], content)
             self.assertEqual(importer.managed(folder_id, [filename])[0]["message"], "内容未变化，已跳过")

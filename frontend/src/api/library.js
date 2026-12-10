@@ -17,6 +17,18 @@ export function selectFolder() {
   return requestJson('/folders/select', { method: 'POST' });
 }
 
+export function getSelectedFolder() {
+  return requestJson('/folders/selected');
+}
+
+export function listPapers(query) {
+  return requestJson('/papers', { query });
+}
+
+export function listImports(page) {
+  return requestJson('/imports', { query: { page, page_size: 10 } });
+}
+
 export function listFolderFiles(folderId) {
   return requestJson(`/folders/${folderId}/files`);
 }
@@ -27,12 +39,49 @@ export function importFiles(folderId, paths) {
   });
 }
 
+export async function importWithProgress(folderId, files, dropped, onProgress) {
+  const body = dropped ? new FormData() : JSON.stringify({ folder_id: folderId, relative_paths: files });
+  if (dropped) {
+    body.set('folder_id', folderId);
+    for (const file of files) body.append('files', file);
+  }
+  const response = await fetch(resolveApiUrl('/imports/progress'), {
+    method: 'POST', body, headers: dropped ? {} : { 'Content-Type': 'application/json' }
+  });
+  if (!response.ok) throw await parseResponseError(response);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = '';
+  let result;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const lines = (pending + value).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (event.result) result = event.result;
+        else onProgress(event);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (!result) throw new Error('导入连接中断，已完成的文件可在导入历史中查看。');
+  return result;
+}
+
 export function syncFolder(folderId) {
   return requestJson(`/folders/${folderId}/sync`, { method: 'POST' });
 }
 
 export function updatePaper(paperId, patch) {
   return requestJson(`/papers/${encodeURIComponent(paperId)}`, { method: 'PATCH', body: patch });
+}
+
+export function completePdfMetadata(external) {
+  return requestJson('/papers/metadata/backfill', { method: 'POST', body: { external } });
 }
 
 export function deletePaper(paperId, version) {
@@ -59,6 +108,22 @@ export async function downloadStats() {
   if (!response.ok) throw await parseResponseError(response);
 
   const filename = parseContentDispositionFilename(response.headers.get('content-disposition'), 'stats.csv');
+  await saveDownload(response, filename);
+  return filename;
+}
+
+export async function downloadArxivPdf(identifier) {
+  const response = await fetch(resolveApiUrl('/arxiv/download'), {
+    method: 'POST', headers: { Accept: 'application/pdf', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier })
+  });
+  if (!response.ok) throw await parseResponseError(response);
+  const filename = parseContentDispositionFilename(response.headers.get('content-disposition'), 'arxiv.pdf');
+  await saveDownload(response, filename);
+  return filename;
+}
+
+async function saveDownload(response, filename) {
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement('a');
   link.href = url;
@@ -67,5 +132,4 @@ export async function downloadStats() {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return filename;
 }

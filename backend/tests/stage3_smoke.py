@@ -56,33 +56,42 @@ def run():
                                     "PYTHONPATH": str(ROOT / "backend" / "src"), "PYTHONUTF8": "1",
                                     "NO_PROXY": "localhost,127.0.0.1"}
         with service(environment, work / "first.log") as base:
-            assert check(base, "/recommendations") == {"updated_at": None, "items": []}
+            initial = check(base, "/recommendations")
+            assert initial["updated_at"] is None and initial["mode"] == "latest" and not initial["items"]
+            latest = check(base, "/recommendations/refresh", method="POST")
+            assert latest["mode"] == "latest" and len(latest["items"]) == 3
+            assert all(item["relevance"] is None for item in latest["items"])
             csv = ("title,authors,year,keywords,abstract\n"
-                   "检索方法,,,倒排索引;Vector Search,\n"
+                   "信息检索工程,,,倒排索引;Vector Search,向量倒排索引\n"
                    "排序方法,,,学习排序,\n").encode("utf-8")
             body, content_type = multipart(("papers.csv", csv))
             status, _, result = request(base, "/papers/import", body=body, content_type=content_type)
             assert status == 200 and result["imported"] == 2
             first, second = [item["paper_id"] for item in result["items"]]
 
+            reranked = check(base, "/recommendations")
             cached = check(base, "/recommendations/refresh", method="POST")
-            assert cached["updated_at"].endswith("Z")
-            combined, undated = cached["items"]
-            assert combined == {
-                "title": "学习排序与倒排索引", "url": "https://example.org/articles/indexing", "source": "研究合作源",
-                "published_at": "2026-12-08T10:00:00Z",
-                "matched_keywords": ["Vector Search", "倒排索引", "学习排序"],
-                "related_papers": [{"paper_id": first, "title": "检索方法"}, {"paper_id": second, "title": "排序方法"}],
-            }
+            assert cached["updated_at"].endswith("Z") and cached["mode"] == "personalized"
+            assert reranked["updated_at"] == latest["updated_at"] and reranked["items"] == cached["items"]
+            assert len(cached["items"]) == 2
+            scores = [item["relevance"] for item in cached["items"]]
+            assert scores == sorted(scores, reverse=True)
+            by_url = {item["url"]: item for item in cached["items"]}
+            combined = by_url["https://example.org/articles/indexing"]
+            undated = by_url["https://example.org/articles/ranking"]
+            assert combined["title"] == "学习排序与倒排索引" and combined["source"] == "研究合作源"
+            assert combined["published_at"] == "2026-12-08T10:00:00Z" and combined["abstract"] == "更新版。"
+            assert combined["authors"] == ["样本作者甲", "样本作者乙"] and combined["categories"] == ["信息检索"]
+            assert {paper["paper_id"] for paper in combined["related_papers"]} == {first, second}
             assert undated["published_at"] is None and undated["source"] == "图书馆研究通讯"
-            assert undated["matched_keywords"] == ["学习排序"]
+            assert "学习排序" in undated["matched_keywords"]
             assert check(base, "/recommendations") == cached
 
             assert request(base, f"/papers/{second}", method="DELETE")[0] == 204
             after_delete = check(base, "/recommendations")
             assert after_delete["updated_at"] == cached["updated_at"] and len(after_delete["items"]) == 1
-            assert after_delete["items"][0]["related_papers"] == [{"paper_id": first, "title": "检索方法"}]
-            assert after_delete["items"][0]["matched_keywords"] == ["Vector Search", "倒排索引"]
+            assert after_delete["items"][0]["related_papers"] == [{"paper_id": first, "title": "信息检索工程"}]
+            assert "倒排索引" in after_delete["items"][0]["matched_keywords"]
 
             refreshed = check(base, "/recommendations/refresh", method="POST")
             assert refreshed["items"] == after_delete["items"]

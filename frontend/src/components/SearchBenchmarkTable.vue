@@ -4,7 +4,7 @@
       <div>
         <h2 class="ps-benchmark__title">顺序扫描 vs 倒排索引 性能对比实验</h2>
         <p class="ps-benchmark__subtitle">
-          在独立的万条模拟数据集上运行相同精确查询与筛选，逐条校验完整编号集合一致性；不影响个人文献库。
+          模拟实验使用独立的万条数据集，运行相同精确查询与筛选，逐条校验完整命中编号集合。
         </p>
       </div>
 
@@ -18,6 +18,11 @@
         {{ running ? '实验运行中...' : report ? '重新运行实验' : '运行万条性能对比' }}
       </button>
     </header>
+    <details class="ps-benchmark__method">
+      <summary>实验范围与算法</summary>
+      <p>顺序扫描逐篇检查已分词文献。倒排索引用词项映射到按文献编号排序的单链表，精确多词检索合并求交，再应用筛选。普通检索用字段加权 TF-IDF 排序，推荐页用 TF-IDF 余弦相似度。</p>
+      <p>实验先预热，再交替测量两种方法。每次用纳秒时钟计时，表格展示各查询的中位数。实际节省的查询时间见本次结果。</p>
+    </details>
 
     <div
       v-if="errorState"
@@ -29,6 +34,7 @@
         <strong>性能实验执行失败</strong>
         <p class="ps-benchmark__error-msg">{{ errorState.message }}</p>
       </div>
+
       <button
         type="button"
         class="ps-btn ps-btn--sm"
@@ -78,6 +84,11 @@
         </div>
       </div>
 
+      <p v-if="report.repetitions" class="ps-benchmark__footnote">每种方法、每条查询测量 {{ report.repetitions }} 次。</p>
+      <div v-if="items.length" class="benchmark-charts">
+        <ResearchChart :option="timingChart" label="顺序扫描与倒排检索的中位耗时" />
+        <ResearchChart :option="speedChart" label="逐条查询加速比" />
+      </div>
       <div class="ps-benchmark__table-wrap">
         <table class="ps-benchmark__table" data-test="benchmark-table">
           <thead>
@@ -129,10 +140,12 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, ref } from 'vue';
 import '../styles/search-tokens.css';
 import { isAbortError } from '../api/client.js';
 import { runSearchBenchmark } from '../api/benchmarks.js';
+
+const ResearchChart = defineAsyncComponent(() => import('./ResearchChart.vue'));
 
 const props = defineProps({
   /** Injectable API runner; defaults to real POST /api/v1/benchmarks/search */
@@ -151,6 +164,15 @@ const errorState = ref(null);
 let activeController = null;
 
 const items = computed(() => (Array.isArray(report.value?.items) ? report.value.items : []));
+const axes = computed(() => ({
+  tooltip: { trigger: 'axis' }, grid: { left: 46, right: 14, top: 28, bottom: 30 }, legend: {},
+  xAxis: { type: 'category', data: items.value.map((_, i) => `查询 ${i + 1}`) },
+}));
+const timingChart = computed(() => ({ ...axes.value, yAxis: { type: 'value', name: '毫秒' },
+  series: [{ type: 'bar', name: '顺序扫描', data: items.value.map((row) => row.scan_ms) },
+    { type: 'bar', name: '倒排检索', data: items.value.map((row) => row.index_ms) }] }));
+const speedChart = computed(() => ({ ...axes.value, yAxis: { type: 'value', name: '倍数' },
+  series: [{ type: 'bar', name: '加速比', data: items.value.map((row) => row.speedup) }] }));
 
 const allConsistent = computed(
   () => items.value.length > 0 && items.value.every((row) => row.same_ids === true)
@@ -171,7 +193,7 @@ function formatInt(value) {
 function formatMs(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return '—';
-  return num >= 100 ? num.toFixed(1) : num.toFixed(2);
+  return String(Number(num.toFixed(num >= 1 ? 3 : 6)));
 }
 
 function formatSpeedup(value) {
@@ -252,6 +274,9 @@ defineExpose({ handleRun });
   font-size: 13px;
   color: var(--ps-text-secondary);
 }
+.ps-benchmark__method { color: var(--ps-text-secondary); font-size: 14px; }
+.ps-benchmark__method summary { cursor: pointer; }
+.benchmark-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 
 .ps-benchmark__error-msg {
   margin: 4px 0 0;
@@ -358,6 +383,7 @@ defineExpose({ handleRun });
 }
 
 @media (max-width: 720px) {
+  .benchmark-charts { grid-template-columns: 1fr; }
   .ps-benchmark__summary {
     grid-template-columns: 1fr;
   }

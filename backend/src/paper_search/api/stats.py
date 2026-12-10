@@ -12,11 +12,13 @@ def create_stats_router(database: Database) -> APIRouter:
 
     @router.get("/stats")
     def stats():
-        metadata = database.active_metadata()
+        metadata, types = database.stats_metadata()
         keywords = Counter(keyword for paper in metadata for keyword in set(paper.keywords))
         authors = Counter(author for paper in metadata for author in set(paper.authors))
         years = Counter(paper.year for paper in metadata if paper.year is not None)
         return {
+            "total": len(metadata),
+            "file_types": [{"type": kind, "count": count} for kind, count in sorted(Counter(types).items())],
             "hot_keywords": [{"keyword": label, "count": count}
                              for label, count in sorted(keywords.items(), key=lambda item: (-item[1], item[0]))],
             "authors": [{"author": label, "count": count}

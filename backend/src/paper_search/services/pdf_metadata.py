@@ -1,6 +1,7 @@
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import date, datetime
 from statistics import median
 from xml.etree.ElementTree import Element, ParseError
 
@@ -9,12 +10,18 @@ from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import fromstring
 
 from paper_search.services.structured import Metadata
+from paper_search.services.metadata_keywords import generate_keywords
 
 
 DC = "{http://purl.org/dc/elements/1.1/}"
 RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
 XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 PRISM = "{http://prismstandard.org/namespaces/basic/"
+DCTERMS = "{http://purl.org/dc/terms/}"
+ARXIV_STAMP = re.compile(
+    r"(?im)^\s*arxiv:((?:[0-9]{4}\.[0-9]{4,5}|[a-z][a-z.\-]+/[0-9]{7})(?:v[0-9]+)?)"
+    r"[ \t]*(?:\[[^\]\r\n]+\])?[ \t]*(?:(\d{1,2}[ \t]+[a-z]{3}[ \t]+\d{4})[ \t]*)?$",
+)
 ABSTRACT = re.compile(r"^abstract\b(?:\s*[:.\u2013\u2014-]\s*|$)(.*)$", re.I)
 KEYWORDS = re.compile(r"^(?:key\s*words?|index terms?)\b(?:\s*[:.\u2013\u2014-]\s*|$)(.*)$", re.I)
 SECTION_LABEL = re.compile(r"(?:abstract|key\s*words?|index terms?)", re.I)
@@ -39,7 +46,8 @@ FRONT_MATTER = re.compile(
 )
 AFFILIATION = re.compile(
     r"\b(?:university|universit[eé]|institute|department|laboratory|laboratories|hospital|"
-    r"school of|college of|faculty of|research center|research centre|et al)\b|@", re.I,
+    r"school of|college of|faculty of|research center|research centre|research team|"
+    r"google(?: ai| research)|openai|genai|meta ai|microsoft research|brain team|et al)\b|@", re.I,
 )
 NAME_WORD = re.compile(r"[^\W\d_]+(?:[.’'\-][^\W\d_]+)*\.?$", re.UNICODE)
 CONFERENCE = re.compile(
@@ -56,6 +64,7 @@ class Line:
     right: float
     bottom: float
     size: float
+    author_text: str = ""
 
 
 def clean(value: str) -> str:
@@ -96,7 +105,7 @@ def author_list(value: str, *, explicit: bool = False) -> tuple[str, ...]:
         if not (explicit and len(parts) == 2 and all(len(part.split()) == 1 for part in parts)):
             names = parts
     names = distinct(re.sub(r"[\d*†‡]+$", "", name).strip() for name in names)
-    if not names or len(names) > 30 or any(PLACEHOLDER.match(name) or AFFILIATION.search(name) for name in names):
+    if not names or any(PLACEHOLDER.match(name) or AFFILIATION.search(name) for name in names):
         return ()
     if explicit and all(len(name) <= 100 and not re.search(r"[\d/@]", name) for name in names):
         return names
@@ -124,7 +133,17 @@ def page_lines(page: pymupdf.Page) -> list[Line]:
                 lead = lead.rstrip() + ": "
             value = clean(lead + rest).strip("\ufeff")
             if value:
-                lines.append(Line(value, *line["bbox"], max(span["size"] for span in spans)))
+                size = max(span["size"] for span in spans)
+                # TeX often separates author names with a wide whitespace span.
+                separate = []
+                for index, span in enumerate(spans):
+                    text = span["text"]
+                    width = span["bbox"][2] - span["bbox"][0]
+                    neighbors_are_names = (text.isspace() and 0 < index < len(spans) - 1 and width >= size * 0.32
+                                           and author_list(spans[index - 1]["text"]) and author_list(spans[index + 1]["text"]))
+                    separate.append(";" if text.isspace() and (width >= size * 0.46 or neighbors_are_names) else text)
+                author_text = "".join(separate)
+                lines.append(Line(value, *line["bbox"], size, author_text))
     return lines
 
 
@@ -182,7 +201,7 @@ def page_title(lines: list[Line], height: float) -> tuple[str, float]:
             break
         group.append(line)
     title = usable_title(" ".join(line.text for line in group))
-    return (title, group[-1].bottom) if len(title.split()) >= 2 else ("", 0)
+    return (title, group[-1].bottom) if len(title.split()) >= 2 or re.search(r"[\u3400-\u9fff]{4}", title) else ("", 0)
 
 
 def page_authors(lines: list[Line], title_end: float) -> tuple[str, ...]:
@@ -200,18 +219,27 @@ def page_authors(lines: list[Line], title_end: float) -> tuple[str, ...]:
     first = ordered[0]
     if first.y > title_end + 90 or FRONT_MATTER.match(first.text):
         return ()
-    row = sorted((line for line in ordered if abs(line.y - first.y) <= 2), key=lambda line: line.x)
-    names = [name for line in row for name in author_list(line.text)]
+    rows: list[list[Line]] = []
+    for line in ordered:
+        if not rows or line.y - rows[-1][0].y > 2.5:
+            rows.append([])
+        rows[-1].append(line)
+    first_row = rows[0]
+    names = []
+    previous = first
+    for group in rows:
+        parts = [author_list(line.author_text or line.text) for line in sorted(group, key=lambda line: line.x)]
+        if (not all(parts) or group[0].y - previous.y > 3.3 * first.size
+                or any(abs(line.size - first.size) > max(1, first.size * 0.12) for line in group)):
+            break
+        fragment = [name for part in parts for name in part]
+        if names and len(first_row) == 1 and len(fragment) == 1 and not previous.text.endswith(","):
+            break
+        names.extend(fragment)
+        previous = group[-1]
     if not names:
         return ()
-    if len(row) == 1:
-        previous = first
-        for line in ordered[1:]:
-            if not previous.text.endswith(",") or not follows(previous, line) or not (more := author_list(line.text)):
-                break
-            names.extend(more)
-            previous = line
-    else:
+    if len(first_row) > 1:
         # Some papers place each author in a cell above their email address.
         # For later rows require a contact matching a name and the same column.
         for index, line in enumerate(front):
@@ -250,21 +278,32 @@ def xmp_values(root: Element, term: str) -> tuple[str, ...]:
     return distinct(node.attrib.get(f"{DC}{term}", "") for node in root.iter())
 
 
-def publication_year(xmp: Element, lines: list[Line]) -> int | None:
+def publication_year(xmp: Element, lines: list[Line], version_year: int | None) -> tuple[int | None, str]:
     def publication_date(tag: str) -> bool:
-        return tag.startswith(PRISM) and tag.partition("}")[2] in {"publicationDate", "coverDate"}
+        return (tag.startswith(PRISM) and tag.partition("}")[2] in {"publicationDate", "coverDate"}) or tag == DCTERMS + "issued"
 
     values = []
     for node in xmp.iter():
         if publication_date(node.tag):
             values.append(node.text or "")
         values.extend(value for tag, value in node.attrib.items() if publication_date(tag))
-    years = set(YEAR.findall(" ".join(values)))
-    if len(years) == 1:
-        return int(years.pop())
-    dated = (line.text for line in lines if PUBLISHED.match(line.text) or CONFERENCE.match(line.text))
-    years = set(YEAR.findall(" ".join(dated)))
-    return int(years.pop()) if len(years) == 1 else None
+    def valid_years(texts) -> set[int]:
+        return {int(year) for value in texts for year in YEAR.findall(value) if int(year) <= date.today().year + 1}
+
+    # Read front-matter dates only. References or copyright text in the body are not publication evidence.
+    cutoff = min((line.y for line in lines if ABSTRACT.match(line.text)), default=250)
+    printed = valid_years(line.text for line in lines if line.y < cutoff
+                          and (PUBLISHED.match(line.text) or CONFERENCE.match(line.text)))
+    embedded = valid_years(values)
+    if len(embedded) == 1:
+        chosen = next(iter(embedded))
+        return chosen, ("PDF XMP 发表日期（首页日期另有记录）" if printed - embedded
+                        else "首页发表说明与 XMP" if printed else "PDF XMP 发表日期")
+    if len(embedded) > 1 or len(printed) > 1:
+        return None, ""
+    if printed:
+        return printed.pop(), "首页发表说明"
+    return (version_year, "原件 arXiv 版本日期") if version_year else (None, "")
 
 
 def extract_metadata(document: pymupdf.Document) -> Metadata:
@@ -273,16 +312,49 @@ def extract_metadata(document: pymupdf.Document) -> Metadata:
     first = document[0]
     lines = page_lines(first)
     header, title_end = page_title(lines, first.rect.height)
-    title_options = (*xmp_values(xmp, "title"), info.get("title") or "", header)
-    title = next((title for option in title_options if (title := usable_title(option))), "")
+    stamp = ARXIV_STAMP.search(first.get_text())
+    version_year = None
+    identifier = stamp[1].lower() if stamp else None
+    if stamp and stamp[2]:
+        try:
+            version_year = datetime.strptime(stamp[2], "%d %b %Y").year
+        except ValueError:
+            pass
+    if version_year and version_year > date.today().year + 1:
+        version_year = None
+    year, year_detail = publication_year(xmp, lines, version_year)
+    sources = {}
+
+    def original(field: str, value, detail: str):
+        if value:
+            sources[field] = {"kind": "original", "detail": detail}
+        return value
+
+    title = (original("title", next((name for item in xmp_values(xmp, "title") if (name := usable_title(item))), ""), "PDF XMP 标题")
+             or original("title", usable_title(info.get("title") or ""), "PDF 文档属性")
+             or original("title", header, "首页标题"))
     authors = distinct(name for item in xmp_values(xmp, "creator") for name in author_list(item, explicit=True))
-    authors = authors or author_list(info.get("author") or "", explicit=True) or page_authors(lines, title_end)
+    embedded_authors = author_list(info.get("author") or "", explicit=True)
+    visible_authors = page_authors(lines, title_end)
+    byline_detail = "PDF XMP 作者"
+    for candidate, detail in ((embedded_authors, "PDF 文档属性"), (visible_authors, "首页署名")):
+        known = {name.casefold() for name in authors}
+        if known < {name.casefold() for name in candidate}:
+            authors, byline_detail = candidate, detail
+    original("authors", authors, byline_detail)
+    original("year", year, year_detail)
     on_page = keyword_list(re.split(r"[,;•·|]", section_text(lines, KEYWORDS, 3)))
-    subjects = keyword_list(xmp_values(xmp, "subject"))
-    keywords = on_page or subjects or keyword_list(re.split(r"[,;•|]", info.get("keywords") or ""))
+    subjects = keyword_list(term for subject in xmp_values(xmp, "subject") for term in re.split(r"[,;•|]", subject))
+    keywords = (original("keywords", on_page, "首页关键词栏") or original("keywords", subjects, "PDF XMP 主题词")
+                or original("keywords", keyword_list(re.split(r"[,;•|]", info.get("keywords") or "")), "PDF 文档关键词"))
     abstract = section_text(lines, ABSTRACT, 30)
-    if len(abstract.split()) < 8:
+    abstract_detail = "首页摘要"
+    if len(abstract.split()) < 8 and not re.search(r"[\u3400-\u9fff]{12}", abstract):
         subject = ABSTRACT.match(clean(info.get("subject") or ""))
         options = ((subject[1] if subject else ""), *xmp_values(xmp, "description"))
         abstract = next((value for value in options if len(value.split()) >= 12 and re.search(r"[.!?]$", value)), "")
-    return Metadata(title, authors, publication_year(xmp, lines), keywords, abstract)
+        abstract_detail = "PDF 摘要属性"
+    original("abstract", abstract, abstract_detail)
+    if not keywords and (keywords := generate_keywords(title, abstract)):
+        sources["keywords"] = {"kind": "generated", "detail": "本地标题与摘要短语加权"}
+    return Metadata(title, authors, year, keywords, abstract, sources, identifier)

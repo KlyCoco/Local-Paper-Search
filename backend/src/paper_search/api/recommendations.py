@@ -1,12 +1,36 @@
-from fastapi import APIRouter
+from typing import Annotated
+
+from fastapi import APIRouter, Response
+from pydantic import BaseModel, Field, StringConstraints
 
 from paper_search.database import Database
+from paper_search.errors import LibraryError
 from paper_search.services.recommendations import Recommendations
+from paper_search.services.rss import web_url
+from paper_search.services.terms import TermAnalyzer, normalize_key
+
+Interest = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
 
-def create_recommendations_router(database: Database) -> APIRouter:
+class Subscription(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    name: str = Field(default="", max_length=80)
+    enabled: bool = True
+
+
+class DiscoverySettings(BaseModel):
+    interests: list[Interest] = Field(max_length=30)
+    feeds: list[Subscription] = Field(max_length=16)
+
+
+class Favorite(BaseModel):
+    url: str = Field(min_length=1, max_length=4096)
+    enabled: bool
+
+
+def create_recommendations_router(database: Database, analyzer: TermAnalyzer) -> APIRouter:
     router = APIRouter(tags=["recommendations"])
-    recommendations = Recommendations(database)
+    recommendations = Recommendations(database, analyzer)
 
     @router.get("/recommendations")
     def read_recommendations():
@@ -15,5 +39,29 @@ def create_recommendations_router(database: Database) -> APIRouter:
     @router.post("/recommendations/refresh")
     def refresh_recommendations():
         return recommendations.refresh()
+
+    @router.get("/recommendations/settings")
+    def settings():
+        return recommendations.settings()
+
+    @router.put("/recommendations/settings")
+    def update_settings(proposed: DiscoverySettings):
+        feeds = {}
+        for entry in proposed.feeds:
+            url = web_url(entry.url.strip())
+            if not url or url in feeds:
+                raise LibraryError("invalid_feed", "请输入有效且不重复的 HTTP(S) 订阅地址", 422)
+            feeds[url] = {"url": url, "name": entry.name.strip(), "enabled": entry.enabled}
+        interests = {normalize_key(value): value for value in proposed.interests}
+        database.save_discovery_settings({"interests": list(interests.values()), "feeds": list(feeds.values())})
+        return recommendations.settings()
+
+    @router.put("/recommendations/favorite", status_code=204, response_class=Response)
+    def favorite(change: Favorite):
+        url = web_url(change.url)
+        if not url:
+            raise LibraryError("invalid_article", "原文链接无效", 422)
+        recommendations.favorite(url, change.enabled)
+        return Response(status_code=204)
 
     return router

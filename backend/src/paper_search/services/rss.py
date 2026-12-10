@@ -1,11 +1,13 @@
 import json
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 from xml.etree.ElementTree import Element, ParseError
@@ -24,13 +26,26 @@ class Feed:
     name: str = ""
 
 
+DEFAULT_FEEDS = (Feed("https://rss.arxiv.org/rss/cs.IR+cs.CL+cs.LG+stat.ML", "arXiv"),)
+ARXIV_RECENT = Feed(
+    "https://export.arxiv.org/api/query?search_query=cat%3Acs.IR%20OR%20cat%3Acs.CL%20OR%20cat%3Acs.LG%20OR%20cat%3Astat.ML"
+    "&sortBy=submittedDate&sortOrder=descending&max_results=25", "arXiv",
+)
+TIMEOUT = 8
+MAX_BYTES = 5 * 1024 * 1024
+ARXIV_ID = re.compile(r"(?:\d{4}\.\d{4,5}|[a-z.-]+/\d{7})(?:v\d+)?", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class Article:
     title: str
     url: str
     source: str
     published_at: str | None
-    summary: str
+    abstract: str = ""
+    authors: tuple[str, ...] = ()
+    categories: tuple[str, ...] = ()
+    feed_url: str = ""
 
 
 def web_url(value: str) -> str | None:
@@ -53,7 +68,7 @@ def web_url(value: str) -> str | None:
 def configured_feeds() -> list[Feed]:
     path = os.environ.get("PAPER_SEARCH_RSS_FEEDS")
     if not path:
-        raise FeedError("尚未配置 RSS 订阅源")
+        return list(DEFAULT_FEEDS)
     try:
         entries = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as error:
@@ -93,12 +108,15 @@ class FeedText(HTMLParser):
 
 def field(element: Element, *names: str) -> str:
     for name in names:
-        child = next((child for child in element if child.tag.rsplit("}", 1)[-1] == name), None)
-        if child is not None:
+        for child in children(element, name):
             text = " ".join(child.itertext()).strip()
             if text:
                 return text
     return ""
+
+
+def children(element: Element, name: str) -> list[Element]:
+    return [child for child in element if child.tag.rsplit("}", 1)[-1] == name]
 
 
 def plain_text(html: str) -> str:
@@ -122,32 +140,95 @@ def publication_date(value: str) -> str | None:
         return None
 
 
-def fetch_articles(feed: Feed) -> list[Article]:
-    limit = 5 * 1024 * 1024
-    try:
-        request = Request(feed.url, headers={"User-Agent": "Local-Paper-Search/1.0", "Accept": "application/rss+xml, application/xml, text/xml"})
-        with urlopen(request, timeout=8) as response:
-            content = response.read(limit + 1)
-            base_url = response.geturl()
-        if len(content) > limit:
-            raise FeedError("RSS 响应超过 5 MiB")
-        root = fromstring(content, forbid_dtd=True)
-        channel = root.find("channel") if root.tag == "rss" else None
-        if channel is None:
-            raise FeedError("响应不是 RSS 订阅文档")
-        source = feed.name or plain_text(field(channel, "title")) or urlsplit(feed.url).hostname
-        articles = []
-        for item in channel.findall("item"):
-            title = plain_text(field(item, "title"))
+def article_url(item: Element, base_url: str) -> str | None:
+    for link in children(item, "link"):
+        value = (link.text or "").strip() or link.get("href", "").strip()
+        if value and link.get("rel", "alternate") == "alternate":
             try:
-                link = field(item, "link")
-                url = web_url(urljoin(base_url, link)) if link else None
+                url = web_url(urljoin(base_url, value))
             except ValueError:
-                url = None
-            if not title or not url:
                 continue
-            articles.append(Article(title, url, source, publication_date(field(item, "pubDate", "date")),
-                                    plain_text(field(item, "description", "encoded"))))
-        return articles
-    except (OSError, HTTPException, ParseError, DefusedXmlException, ValueError) as error:
-        raise FeedError("RSS 订阅源连接或解析失败") from error
+            if url:
+                return url
+    return None
+
+
+def arxiv_id(url: str) -> str | None:
+    parts = urlsplit(url)
+    if parts.hostname not in {"arxiv.org", "www.arxiv.org", "export.arxiv.org"}:
+        return None
+    section, _, identifier = parts.path.lstrip("/").partition("/")
+    identifier = identifier.removesuffix(".pdf")
+    if section in {"abs", "pdf"} and ARXIV_ID.fullmatch(identifier):
+        return re.sub(r"v\d+$", "", identifier, flags=re.IGNORECASE).lower()
+    return None
+
+
+def parse_articles(content: bytes, feed: Feed, base_url: str) -> list[Article]:
+    root = fromstring(content, forbid_dtd=True)
+    kind = root.tag.rsplit("}", 1)[-1]
+    if kind == "rss" and (channels := children(root, "channel")):
+        channel = channels[0]
+        entries = children(channel, "item")
+    elif kind == "feed":
+        channel = root
+        entries = children(channel, "entry")
+    else:
+        raise FeedError("响应不是 RSS 或 Atom 订阅文档")
+    source = feed.name or plain_text(field(channel, "title")) or urlsplit(feed.url).hostname
+    articles = []
+    for entry in entries:
+        url = article_url(entry, base_url)
+        identifier = arxiv_id(url) if url else None
+        title = field(entry, "title")
+        title = " ".join(title.split()) if identifier else plain_text(title)
+        if not url or not title:
+            continue
+        summary = field(entry, "summary", "description", "encoded", "content")
+        creator = field(entry, "creator")
+        if kind == "rss" and identifier:
+            summary = re.sub(r"^arXiv:\S+\s+Announce Type:\s*[^\s]+\s+Abstract:\s*", "", summary)
+            abstract = " ".join(summary.split())
+        else:
+            abstract = plain_text(summary)
+        authors = [field(author, "name") or " ".join(author.itertext()).strip()
+                   for author in children(entry, "author")]
+        if creator:
+            authors.extend(re.split(r"[,;]", creator))
+        categories = (category.get("term") or category.text or "" for category in children(entry, "category"))
+        articles.append(Article(
+            title, url, source, publication_date(field(entry, "pubDate", "published", "date", "updated")), abstract,
+            tuple(dict.fromkeys(author.strip() for author in authors if author.strip())),
+            tuple(dict.fromkeys(category.strip() for category in categories if category.strip())),
+            feed.url,
+        ))
+    if entries and not articles:
+        raise FeedError("订阅中没有带有效标题和链接的条目")
+    return articles
+
+
+def fetch_articles(feed: Feed) -> list[Article]:
+    source = feed.name or urlsplit(feed.url).hostname
+    try:
+        request = Request(feed.url, headers={"User-Agent": "Local-Paper-Search/1.0",
+                                            "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml"})
+        # urllib uses HTTP(S)_PROXY/NO_PROXY and the Windows system proxy when applicable.
+        with urlopen(request, timeout=TIMEOUT) as response:
+            content = response.read(MAX_BYTES + 1)
+            base_url = response.geturl()
+        if len(content) > MAX_BYTES:
+            raise FeedError("RSS 响应超过 5 MiB")
+        return parse_articles(content, feed, base_url)
+    except HTTPError as error:
+        error.close()
+        raise FeedError(f"{source} 订阅源返回 HTTP {error.code}") from error
+    except (TimeoutError, URLError) as error:
+        if isinstance(getattr(error, "reason", error), TimeoutError):
+            raise FeedError(f"{source} 订阅源请求超时") from error
+        raise FeedError(f"{source} 订阅源连接失败，请检查网络或代理") from error
+    except (OSError, HTTPException) as error:
+        raise FeedError(f"{source} 订阅源连接中断") from error
+    except (ParseError, DefusedXmlException, ValueError, LookupError) as error:
+        raise FeedError(f"{source} 订阅源解析失败") from error
+    except FeedError as error:
+        raise FeedError(f"{source}：{error}") from error

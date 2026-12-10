@@ -18,7 +18,7 @@ body { margin: 0; background: var(--ps-bg); }
 .library-nav a:is(:hover, .router-link-active, .library-nav__active), .library-back:hover {
   background: var(--ps-primary-soft); color: var(--ps-primary);
 }
-.library-app a:focus-visible { outline: 2px solid var(--ps-primary); outline-offset: 2px; }
+.library-app :is(a, button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--ps-primary); outline-offset: 2px; }
 .library-main { width: min(100%, 1280px); margin: auto; padding: 30px clamp(16px, 4vw, 48px) 52px; }
 .library-page { display: grid; gap: 18px; }
 .library-back { justify-self: start; margin-left: -12px; }
@@ -27,7 +27,7 @@ body { margin: 0; background: var(--ps-bg); }
 .library-context, .library-muted, .library-section-head p { margin: 0 0 4px; color: var(--ps-text-secondary); font-size: 14px; }
 .library-context span { margin-inline: 4px; color: var(--ps-text-muted); }
 .library-panel { padding: clamp(16px, 3vw, 24px); min-width: 0; }
-.library-panel h2 { margin: 0 0 12px; font-size: 18px; }
+.library-panel h2 { margin: 0 0 12px; font-size: 18px; letter-spacing: -0.01em; }
 .library-panel h3 { margin: 22px 0 6px; font-size: 15px; }
 .library-preview { background: var(--ps-surface-subtle); }
 .library-preview h2 { margin: 0; }

@@ -11,14 +11,17 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
 afterEach(() => {
   vi.unstubAllGlobals();
   sessionStorage.clear();
+  localStorage.clear();
 });
 
 describe('library operations', () => {
   it('keeps the selected directory and its file selection when the native picker returns 204', async () => {
     sessionStorage.setItem('paper-search-managed-folder', JSON.stringify({ folder_id: 1, display_path: 'fixtures/library' }));
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(json({ items: [{ relative_path: 'paper.pdf' }] }))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const fetch = vi.fn(async (url) => {
+      if (url.endsWith('/folders/1/files')) return json({ items: [{ relative_path: 'paper.pdf', status: 'imported' }] });
+      if (url.endsWith('/folders/select')) return new Response(null, { status: 204 });
+      return json({ items: [], total: 0, page: 1, page_size: 20 });
+    });
     vi.stubGlobal('fetch', fetch);
     const wrapper = mountView(LibraryView);
     await flushPromises();
@@ -29,6 +32,7 @@ describe('library operations', () => {
     expect(fetch).toHaveBeenLastCalledWith('/api/v1/folders/select', expect.objectContaining({ method: 'POST' }));
     expect(wrapper.text()).toContain('已取消目录选择');
     expect(wrapper.text()).toContain('fixtures/library');
+    expect(wrapper.get('[data-test=file-state]').text()).toBe('已导入');
     expect(wrapper.get('input[type=checkbox]').element.checked).toBe(true);
     wrapper.unmount();
   });

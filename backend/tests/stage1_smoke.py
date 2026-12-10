@@ -98,12 +98,13 @@ def request(base: str, route: str, payload=None, *, method=None, body=None, cont
 
 
 @contextmanager
-def service(environment: dict, log_path: Path):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+def service(environment: dict, log_path: Path, app: str = "paper_search.main:app", *, port: int | None = None):
+    if port is None:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
     base = f"http://127.0.0.1:{port}/api/v1"
-    args = [sys.executable, "-m", "uvicorn", "paper_search.main:app", "--host", "127.0.0.1", "--port", str(port)]
+    args = [sys.executable, "-m", "uvicorn", app, "--host", "127.0.0.1", "--port", str(port)]
     with log_path.open("wb") as log:
         process = subprocess.Popen(args, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -191,9 +192,9 @@ def run() -> None:
             indexed = {(item["source_name"], item["row"]): item for item in result["items"] if item["paper_id"]}
             for item in result["items"]:
                 print(item["source_name"], item["row"], item["status"], item["message"])
-            expected = 8 + int(ocr) + (4 if office else 0)
+            expected = 10 + int(ocr) + (2 if office else 0)
             assert (result["imported"], result["failed"], result["versioned"], result["skipped"]) == (
-                expected, 5 + int(not ocr) + (0 if office else 2) + len(invalid_docx_names), 0, 0,
+                expected, 5 + int(not ocr) + len(invalid_docx_names), 0, 0,
             ), result
             for item in result["items"][-len(invalid_docx_names):]:
                 assert item["status"] == "failed" and item["paper_id"] is None and item["version"] is None, item
@@ -218,25 +219,22 @@ def run() -> None:
                 assert any("OCR 未识别到文字" in item["message"] for item in result["items"]), result
             else:
                 assert any("缺少 OCR 依赖" in item["message"] for item in result["items"]), result
-            if office:
-                for name in office_names:
-                    paper = indexed[name, None]["paper_id"]
-                    if name.startswith("分页"):
-                        assert_segment(base, paper, "SECOND WORD PAGE", "preview_page", 2)
-                    else:
-                        assert_segment(base, paper, "SECOND SLIDE", "slide", 2)
-                        assert_segment(base, paper, "THIRD SLIDE", "slide", 3)
-                    check_preview(base, paper, 1, 2)
-                word_id = indexed["分页.docx", None]["paper_id"]
-                word_path = samples / "分页.docx"
-                word_v1 = word_path.read_bytes()
-                word_path.write_bytes((samples / "伪装文本.docx").read_bytes())
-                replacement = expect_json(base, "/papers/import", {"folder_id": folder_id, "relative_paths": [word_path.name]})
-                assert replacement["failed"] == 1 and replacement["items"][0]["paper_id"] is None, replacement
-                assert_segment(base, word_id, "SECOND WORD PAGE", "preview_page", 2)
-                assert request(base, f"/papers/{word_id}/file")[2] == word_v1
-            else:
-                assert sum("需要 LibreOffice" in item["message"] for item in result["items"]) == 2, result
+            for name in office_names:
+                paper = indexed[name, None]["paper_id"]
+                if name.startswith("分页"):
+                    assert_segment(base, paper, "SECOND WORD PAGE", "preview_page", 2)
+                else:
+                    assert_segment(base, paper, "SECOND SLIDE", "slide", 2)
+                    assert_segment(base, paper, "THIRD SLIDE", "slide", 3)
+                check_preview(base, paper, 1, 2)
+            word_id = indexed["分页.docx", None]["paper_id"]
+            word_path = samples / "分页.docx"
+            word_v1 = word_path.read_bytes()
+            word_path.write_bytes((samples / "伪装文本.docx").read_bytes())
+            replacement = expect_json(base, "/papers/import", {"folder_id": folder_id, "relative_paths": [word_path.name]})
+            assert replacement["failed"] == 1 and replacement["items"][0]["paper_id"] is None, replacement
+            assert_segment(base, word_id, "SECOND WORD PAGE", "preview_page", 2)
+            assert request(base, f"/papers/{word_id}/file")[2] == word_v1
             old_preview = check_preview(base, txt, 1, 2)
             assert check_preview(base, pdf, 1, 2) != check_preview(base, pdf, 1, 3)
             assert expect_json(base, f"/papers/{pdf}/versions/1/preview?page=4", status=422)["error"]["code"] == "page_out_of_range"
