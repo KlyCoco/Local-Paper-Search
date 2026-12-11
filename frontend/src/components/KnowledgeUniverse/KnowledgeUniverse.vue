@@ -15,7 +15,7 @@ const snapshot = shallowRef(null);
 const detail = shallowRef(null);
 const selected = ref('');
 const selectedNode = shallowRef(null);
-const threshold = ref(1);
+const threshold = ref(2);
 const activeLinks = ref(0);
 const orbit = ref(false);
 const showLabels = ref(true);
@@ -28,6 +28,7 @@ const detailError = ref('');
 const renderError = ref('');
 const fullscreenError = ref('');
 const reducedMotion = ref(false);
+const idle = ref(false);
 const thresholdOptions = computed(() => {
   const counts = snapshot.value?.links.map(link => link.count) ?? [];
   return [...new Set([1, ...counts])].sort((a, b) => a - b);
@@ -36,7 +37,33 @@ let graphRequest;
 let detailRequest;
 let media;
 let timer;
+let idleTimer;
 let snapshotFocus = '';
+const controlSelector = '.universe-header, .universe-left, .universe-tools, .universe-detail, .universe-status';
+
+function clearIdle() {
+  clearTimeout(idleTimer);
+  idleTimer = undefined;
+}
+
+function scheduleIdle(delay = 2800) {
+  clearIdle();
+  if (reducedMotion.value) return;
+  idleTimer = setTimeout(() => {
+    idle.value = true;
+    idleTimer = undefined;
+  }, delay);
+}
+
+// Moving the pointer over empty space around the universe brings the HUD back;
+// resting it on a control keeps that control visible while it is being used.
+function activity(event) {
+  idle.value = false;
+  clearIdle();
+  if (reducedMotion.value) return;
+  const overControl = event?.target instanceof Element && event.target.closest(controlSelector);
+  if (!overControl) scheduleIdle();
+}
 
 function pause() {
   orbit.value = false;
@@ -109,8 +136,10 @@ function close() {
   selectedNode.value = null;
   detail.value = null;
   detailRequest?.abort();
-  scene.value?.home();
+  // Focus first: the canvas focus handler cancels any running camera tween, so
+  // calling it after home() would freeze the camera at the focused star.
   scene.value?.focusCanvas();
+  scene.value?.home();
   loadGraph(true);
 }
 
@@ -135,11 +164,19 @@ function syncFullscreen() {
 
 function syncMotion() {
   reducedMotion.value = media.matches;
-  if (reducedMotion.value) pause();
+  if (reducedMotion.value) {
+    pause();
+    idle.value = false;
+    clearIdle();
+  }
 }
 
 function graphReady() {
   if (selected.value) nextTick(() => scene.value?.focus(selected.value));
+  // Start the idle clock only once the galaxy is actually on screen; the scene
+  // can take several seconds to build its textures and layout, and timing the
+  // fade from mount made the HUD disappear almost immediately after arrival.
+  scheduleIdle(5200);
 }
 
 function refresh() {
@@ -161,6 +198,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   clearInterval(timer);
+  clearIdle();
   graphRequest?.abort();
   detailRequest?.abort();
   media?.removeEventListener('change', syncMotion);
@@ -171,18 +209,30 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section ref="root" class="knowledge-universe" @keydown.esc="close">
+  <section ref="root" class="knowledge-universe" :class="{ 'is-idle': idle, 'is-fullscreen': fullscreen }"
+    @keydown.esc="close" @pointermove="activity" @pointerdown="activity" @focusin="activity"
+    @wheel.passive="activity">
     <header class="universe-header">
-      <h1>文献知识宇宙</h1>
+      <div class="universe-brand">
+        <span class="universe-brand-mark" aria-hidden="true">✦</span>
+        <div>
+          <h1>文献知识宇宙</h1>
+          <p>IMMERSIVE KNOWLEDGE EXPLORATION</p>
+        </div>
+      </div>
       <nav class="universe-modes" aria-label="分析模式">
         <RouterLink :to="{ name: 'stats' }">标准分析</RouterLink>
         <span aria-current="page">知识宇宙</span>
       </nav>
-      <button v-if="fullscreenAvailable" class="universe-fullscreen" type="button"
-        :aria-pressed="fullscreen" @click="toggleFullscreen">
-        <span class="universe-frame-icon" aria-hidden="true"></span>
-        {{ fullscreen ? '退出全屏' : '全屏' }}
-      </button>
+      <div class="universe-actions">
+        <button v-if="fullscreenAvailable" class="universe-fullscreen" type="button"
+          :aria-pressed="fullscreen" @click="toggleFullscreen">
+          <span class="universe-frame-icon" aria-hidden="true"></span>
+          {{ fullscreen ? '退出全屏' : '全屏' }}
+        </button>
+        <RouterLink class="universe-exit" :to="{ name: 'stats' }"
+          title="退出沉浸模式，返回标准分析">退出沉浸</RouterLink>
+      </div>
     </header>
 
     <div class="universe-observatory" aria-label="三维知识宇宙场景">
@@ -210,9 +260,11 @@ onBeforeUnmount(() => {
         <p v-else>馆藏暂无关键词。添加带关键词的文献后，星体将出现在这里。</p>
       </div>
 
-      <UniverseDetailPanel v-if="selected" :data="detail" :node="selectedNode" :loading="detailLoading"
-        :error="detailError" :threshold="threshold" :threshold-options="thresholdOptions"
-        @close="close" @select="select" @page="loadDetail" @threshold="threshold = $event" />
+      <Transition name="universe-drawer">
+        <UniverseDetailPanel v-if="selected" :data="detail" :node="selectedNode" :loading="detailLoading"
+          :error="detailError" :threshold="threshold" :threshold-options="thresholdOptions"
+          @close="close" @select="select" @page="loadDetail" @threshold="threshold = $event" />
+      </Transition>
 
       <footer v-if="snapshot" class="universe-footer">
         <dl class="universe-counts" aria-label="馆藏概览">

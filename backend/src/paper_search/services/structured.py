@@ -23,6 +23,8 @@ class Metadata:
     abstract: str = ""
     sources: dict[str, dict[str, str]] = field(default_factory=dict, compare=False, repr=False)
     arxiv_id: str | None = field(default=None, compare=False, repr=False)
+    diagnostic: str = field(default="", compare=False, repr=False)
+    doi: str | None = field(default=None, compare=False, repr=False)
 
     def record_text(self) -> str:
         fields = (self.title, "; ".join(self.authors), str(self.year or ""),

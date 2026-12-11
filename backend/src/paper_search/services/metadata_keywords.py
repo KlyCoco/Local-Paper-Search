@@ -1,10 +1,15 @@
 """Extract short phrases that occur in the paper's own title or abstract."""
 
+import json
 import re
+import sys
 from collections import Counter
 from functools import lru_cache
+from pathlib import Path
 
-from paper_search.services.terms import STOP_WORDS, TermAnalyzer, normalize_key
+from paper_search.services.terms import DOMAIN_TERMS, STOP_WORDS, TermAnalyzer, normalize_key, normalize_keyword_key
+
+HAN = re.compile(r"[\u3400-\u9fff]")
 
 STOP = STOP_WORDS | frozenset("""
     a about above after all also an and any are as at be been being before both but by
@@ -23,6 +28,24 @@ STOP = STOP_WORDS | frozenset("""
 NUMERIC = re.compile(r"\d+(?:[x×]\d+)?(?:\.\d+)?$", re.I)
 ACRONYM = re.compile(r"^(?:[A-Z]{2,}[A-Z0-9s-]*|[A-Z][a-z][A-Z][A-Za-z0-9-]*)$")
 DEFINITION = re.compile(r"([A-Za-z][A-Za-z-]*(?:\s+[A-Za-z][A-Za-z-]*){1,6})\s*\(([A-Za-z]{2,10})\)")
+
+
+@lru_cache(maxsize=1)
+def known_chinese_terms() -> frozenset[str]:
+    backend = Path(sys._MEIPASS) / "backend" if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[3]
+    try:
+        synonyms = json.loads((backend / "resources/synonyms.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        synonyms = {}
+    terms = set(DOMAIN_TERMS)
+    for term, aliases in synonyms.items():
+        terms.update((term, *aliases))
+    return frozenset(normalize_keyword_key(term) for term in terms if HAN.search(term))
+
+
+def usable_generated_keyword(key: str) -> bool:
+    # For unspaced Chinese text, retain only phrases covered by the existing domain vocabulary.
+    return key not in STOP and (not HAN.search(key) or key in known_chinese_terms())
 
 
 @lru_cache(maxsize=1)
@@ -46,8 +69,9 @@ def phrases(text: str):
             if NUMERIC.fullmatch(group[0].term) or (size == 1 and (len(token.term) < 2 or re.match(r"^\d+-", token.term))):
                 continue
             phrase = " ".join(text[group[0].start:token.end].split())
-            if phrase and any(char.isalpha() for char in phrase) and len(phrase) <= 65:
-                yield normalize_key(phrase), phrase, size
+            key = normalize_key(phrase)
+            if phrase and any(char.isalpha() for char in phrase) and len(phrase) <= 65 and usable_generated_keyword(key):
+                yield key, phrase, size
 
 
 def defined_terms(text: str):

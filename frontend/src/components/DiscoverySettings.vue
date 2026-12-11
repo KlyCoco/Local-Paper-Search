@@ -70,6 +70,7 @@
       <fieldset class="lw-detail-card setting-group" :disabled="saving">
         <legend><LwIcon name="rss" :size="16" />RSS / Atom 订阅源 <span class="lw-stat__hint">{{ settings.feeds.filter(feed => feed.enabled).length }} 个启用 / {{ settings.feeds.length }} 个</span></legend>
         <div class="setting-group__body">
+          <p class="lw-stat__hint">默认订阅 arXiv 的 cs.IR、cs.CL、cs.LG 和 stat.ML。可添加其他 arXiv 学科地址或期刊提供的 RSS / Atom 地址。</p>
           <p v-if="!settings.feeds.length" class="lw-stat__hint">暂无订阅源。添加后启用，刷新推荐时会从该地址获取论文。</p>
           <div v-else class="lw-feed-list">
             <div v-for="(feed, index) in settings.feeds" :key="index" class="lw-feed-setting">

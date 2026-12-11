@@ -60,6 +60,7 @@
               class="lw-nav-item"
               :class="{ 'is-active': activeCategory === item.id }"
               :aria-pressed="activeCategory === item.id"
+              :title="item.description"
               @click="selectCategory(item.id)"
             >
               <LwIcon :name="item.icon" :size="15" />
@@ -86,6 +87,7 @@
       </aside>
 
       <section class="lw-panel lw-list" aria-label="文献列表">
+        <p v-if="categoryDescription" class="lw-sub library-category-description">{{ categoryDescription }}</p>
         <div class="lw-list-toolbar">
           <form class="lw-search" role="search" @submit.prevent="applyPaperFilters">
             <LwIcon name="search" :size="15" />
@@ -161,6 +163,7 @@
 
       <PaperDetailPanel
         v-if="selectedPaperId"
+        :key="metadataRevision"
         :paper-id="selectedPaperId"
         :paper="selectedPaper"
         @close="selectedPaperId = null"
@@ -232,7 +235,7 @@
             </select>
           </label>
           <span class="lw-toolbar-meta" style="margin-left: auto">
-            当前目录 · {{ fileStates[fileFilter] || '全部文件' }} · 已选 {{ selected.length }} / {{ selectableFiles.length }} 个可导入文件
+            当前目录 · {{ fileStates[fileFilter] || '全部文件（含未入库）' }} · 已选 {{ selected.length }} / {{ selectableFiles.length }} 个可导入文件
           </span>
         </div>
 
@@ -350,18 +353,36 @@
           </summary>
           <p class="lw-sub" style="margin-top: 7px">读取库内当前版本的 PDF 快照，保留人工填写的字段。</p>
           <div class="lw-inline-actions" style="margin-top: 8px">
-            <label class="lw-switch"><input v-model="useExternalMetadata" type="checkbox" :disabled="!!busy"> 使用 arXiv 官方记录交叉核对</label>
+            <label class="lw-switch"><input v-model="useExternalMetadata" type="checkbox" :disabled="!!busy"> 联网核对学术文献元数据</label>
             <button class="lw-btn lw-btn--sm" :disabled="!!busy" @click="backfillMetadata">开始补全</button>
           </div>
+          <p class="lw-sub">依次核对 arXiv、Crossref 和 OpenAlex。仅为本地缺失字段查询，匹配不足时保留原值。</p>
           <template v-if="metadataResult">
-            <p style="margin: 9px 0 0; font-size: 12.5px" role="status">
-              已更新 {{ metadataResult.updated }} 篇 · 未变化 {{ metadataResult.unchanged }} 篇 · 失败 {{ metadataResult.failed }} 篇
-            </p>
-            <ul v-if="metadataResult.items.some(item => item.warning)" style="margin: 6px 0 0; padding-left: 18px; font-size: 12.5px">
-              <li v-for="item in metadataResult.items.filter(item => item.warning)" :key="item.paper_id">
-                <RouterLink class="lw-link" :to="paperRoute(item.paper_id)">文献 #{{ item.paper_id }}</RouterLink> · {{ item.warning }}
-              </li>
-            </ul>
+            <div class="metadata-counts" role="status">
+              <span v-for="(label, status) in completionStatuses" :key="status">
+                {{ label }} <strong>{{ metadataResult.counts[status] }}</strong> 篇
+              </span>
+            </div>
+            <p v-if="!metadataResult.items.length" class="lw-sub">库中暂无带 PDF 快照的文献。</p>
+            <details v-else class="metadata-results">
+              <summary>查看逐篇结果（{{ metadataResult.items.length }} 篇）</summary>
+              <div class="metadata-results__list">
+                <details v-for="item in metadataResult.items" :key="item.paper_id">
+                  <summary>{{ completionStatuses[item.status] }} · {{ item.title }}</summary>
+                  <p v-if="item.warning">{{ item.warning }}<template v-if="item.missing_fields.length">
+                    （{{ item.missing_fields.map(field => metadataFields[field]).join('、') }}）</template>
+                  </p>
+                  <dl v-if="item.changes.length">
+                    <template v-for="change in item.changes" :key="change.field">
+                      <dt>{{ metadataFields[change.field] }} · {{ change.source.detail }}</dt>
+                      <dd><span>原值</span> {{ displayMetadataValue(change.previous) }}</dd>
+                      <dd><span>新值</span> {{ displayMetadataValue(change.value) }}</dd>
+                    </template>
+                  </dl>
+                  <RouterLink class="lw-link" :to="paperRoute(item.paper_id)">打开文献详情</RouterLink>
+                </details>
+              </div>
+            </details>
           </template>
         </details>
       </section>
@@ -407,6 +428,18 @@ const retainedNotices = ref([]);
 const syncFailures = ref([]);
 const useExternalMetadata = ref(false);
 const metadataResult = ref(null);
+const metadataRevision = ref(0);
+const completionStatuses = {
+  updated: '成功补全', complete: '信息已完整', not_found: '未找到有效元数据',
+  low_confidence: '匹配置信度不足', network_failed: '网络请求失败', parse_failed: '文件解析失败'
+};
+const metadataFields = { title: '标题', authors: '作者', year: '年份', keywords: '关键词', abstract: '摘要' };
+const categoryDescriptions = {
+  all: '包含已入库的文件原件和结构化记录。',
+  file: '已入库且有独立原件的文献，可在详情中查看原件。',
+  record: '通过结构化文件导入的单条文献数据，无独立原件。'
+};
+const categoryDescription = computed(() => categoryDescriptions[activeCategory.value]);
 const history = ref(null);
 const batchIndex = ref(0);
 const immediateResult = ref(null);
@@ -446,9 +479,9 @@ const categoryGroups = computed(() => [
   {
     label: '资料库',
     items: [
-      { id: 'all', label: '全部文献', icon: 'database', count: counts.value.all },
-      { id: 'file', label: '文件原件', icon: 'file', count: counts.value.file },
-      { id: 'record', label: '结构化记录', icon: 'layers', count: counts.value.record }
+      { id: 'all', label: '全部文献', icon: 'database', count: counts.value.all, description: categoryDescriptions.all },
+      { id: 'file', label: '文件原件', icon: 'file', count: counts.value.file, description: categoryDescriptions.file },
+      { id: 'record', label: '结构化记录', icon: 'layers', count: counts.value.record, description: categoryDescriptions.record }
     ]
   },
   {
@@ -656,7 +689,12 @@ function backfillMetadata() {
     metadataResult.value = null;
     metadataResult.value = await completePdfMetadata(useExternalMetadata.value);
     await readPapers();
+    metadataRevision.value += 1;
   });
+}
+
+function displayMetadataValue(value) {
+  return (Array.isArray(value) ? value.join('、') : value) || '未填写';
 }
 
 onMounted(async () => {
@@ -689,3 +727,15 @@ onBeforeUnmount(() => {
   window.removeEventListener('pagehide', saveView);
 });
 </script>
+<style scoped>
+.library-category-description { margin: 8px 14px 0; }
+.metadata-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 10px 0; font-size: 13px; }
+.metadata-results { margin-top: 6px; font-size: 13px; }
+.metadata-results summary { cursor: pointer; overflow-wrap: anywhere; }
+.metadata-results__list { max-height: 330px; overflow: auto; margin-top: 6px; }
+.metadata-results__list details { padding: 8px 6px; border-top: 1px solid var(--lw-line, #e2e8f0); }
+.metadata-results__list p, .metadata-results__list dl { margin: 6px 0; overflow-wrap: anywhere; }
+.metadata-results__list dt { margin-top: 6px; font-weight: 600; }
+.metadata-results__list dd { margin: 2px 0 2px 12px; }
+.metadata-results__list dd span { color: var(--lw-ink-3); }
+</style>

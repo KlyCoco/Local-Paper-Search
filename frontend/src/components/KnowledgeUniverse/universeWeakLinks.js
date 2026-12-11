@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, Color, DynamicDrawUsage, LineSegments, NormalBlending,
+import { AdditiveBlending, BufferAttribute, BufferGeometry, Color, DynamicDrawUsage, LineSegments,
   ShaderMaterial, Vector3 } from 'three';
 import { colors } from './universeConfig.js';
 
@@ -27,7 +27,7 @@ export function createWeakLinks(scene) {
       '  #include <colorspace_fragment>',
       '}'
     ].join('\n'),
-    transparent: true, depthWrite: false, blending: NormalBlending
+    transparent: true, depthWrite: false, blending: AdditiveBlending
   });
   const object = new LineSegments(geometry, material);
   object.frustumCulled = false;
@@ -49,7 +49,7 @@ export function createWeakLinks(scene) {
     const resolve = value => typeof value === 'object' ? nodes.get(value.id) : nodes.get(value);
     edges = visible.map(link => ({
       link, start: resolve(link.source), end: resolve(link.target),
-      alpha: (0.008 + Math.sqrt(link.strength) * 0.024) * (dimmed ? 0.26 : 1)
+      alpha: (0.014 + Math.sqrt(link.strength) * 0.038) * (dimmed ? 0.2 : 1)
     })).filter(edge => edge.start && edge.end);
     const size = edges.length * segments * 2;
 

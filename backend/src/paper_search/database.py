@@ -10,8 +10,9 @@ from pathlib import Path
 from paper_search.errors import ImportFailure, LibraryError
 from paper_search.services.extraction import Extracted
 from paper_search.services.folders import canonical_path_key, folder_root
-from paper_search.services.metadata_enrichment import same_title, title_key, with_arxiv_metadata
-from paper_search.services.stats_keywords import statistics_keywords
+from paper_search.services.metadata_enrichment import title_key, with_arxiv_metadata
+from paper_search.services.pdf_metadata import HAN_SPACE, missing_metadata
+from paper_search.services.stats_keywords import effective_keyword_labels, statistics_keywords
 from paper_search.services.structured import FIELDS, Metadata, metadata_digest
 from paper_search.services.terms import keyword_labels, normalize_keyword_key
 
@@ -121,6 +122,10 @@ CREATE TABLE IF NOT EXISTS discovery_favorites (
     article TEXT NOT NULL,
     saved_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS recommendation_fetch_state (
+    state_id INTEGER PRIMARY KEY CHECK (state_id = 1),
+    state TEXT NOT NULL
+);
 """
 
 SEARCH_INDEX_META_STATEMENTS = (
@@ -199,17 +204,21 @@ SEARCH_INDEX_META_STATEMENTS = (
     END""",
 )
 
-CURRENT_PAPERS = """
+KEYWORD_PAGE = """COALESCE((SELECT s.text FROM text_segments s WHERE s.paper_id = p.paper_id
+    AND s.version = (SELECT MAX(version) FROM versions WHERE paper_id = p.paper_id)
+    AND s.page = 1 ORDER BY s.ordinal LIMIT 1), '')"""
+
+CURRENT_PAPERS = f"""
 SELECT p.*, v.version, v.digest, v.text_status, v.page_count, p.source_row IS NULL AS has_file,
+       CASE WHEN json_extract(p.metadata_sources, '$.keywords.kind') IS NULL
+              OR json_extract(p.metadata_sources, '$.keywords.kind') = 'generated'
+            THEN {KEYWORD_PAGE} ELSE '' END AS first_page,
        v.page_count > 0 AND (v.preview_pdf IS NOT NULL OR v.snapshot IS NOT NULL) AS has_preview
 FROM papers p JOIN versions v ON v.paper_id = p.paper_id AND v.version = (
     SELECT MAX(version) FROM versions WHERE paper_id = p.paper_id
 )
 """
 ACTIVE_PAPERS = CURRENT_PAPERS + "WHERE p.deleted_at IS NULL\n"
-KEYWORD_PAGE = """COALESCE((SELECT s.text FROM text_segments s WHERE s.paper_id = p.paper_id
-    AND s.version = (SELECT MAX(version) FROM versions WHERE paper_id = p.paper_id)
-    AND s.page = 1 ORDER BY s.ordinal LIMIT 1), '')"""
 
 
 def paper_file_type(source_name: str) -> str:
@@ -558,7 +567,7 @@ class Database:
             rows = connection.execute(ACTIVE_PAPERS + " AND lower(p.source_name) LIKE '%.pdf' AND v.snapshot IS NOT NULL ORDER BY p.paper_id")
             return [row["paper_id"] for row in rows if paper_ids is None or row["paper_id"] in paper_ids]
 
-    def pdf_metadata_snapshot(self, paper_id: int) -> tuple[Version, bytes, dict | None]:
+    def pdf_metadata_snapshot(self, paper_id: int) -> tuple[Version, bytes, dict]:
         with self.connect() as connection:
             row = self.current_paper(connection, paper_id)
             if row["deleted_at"] or not row["source_name"].lower().endswith(".pdf"):
@@ -567,20 +576,24 @@ class Database:
             snapshot = self._version(connection, paper_id, version.number, "snapshot")["snapshot"]
             if snapshot is None:
                 raise ImportFailure("没有可读取的 PDF 快照")
-            return version, snapshot, self._arxiv_metadata(connection, version.digest)
+            return version, snapshot, {
+                "record": self._paper_record(row, raw=True),
+                "manual": set(json.loads(row["manual_metadata"])),
+                "sources": json.loads(row["metadata_sources"]),
+                "arxiv": self._arxiv_metadata(connection, version.digest),
+            }
 
-    def complete_pdf_metadata(self, expected: Version, parsed: Metadata, external: dict | None) -> bool:
+    def complete_pdf_metadata(self, expected: Version, parsed: Metadata, arxiv: dict | None) -> tuple[dict, dict, list]:
         with self.connect(write=True) as connection:
             row = self.current_paper(connection, expected.paper_id)
             if (row["deleted_at"] or row["version"] != expected.number or row["digest"] != expected.digest):
                 raise ImportFailure("补全过程中文献版本已变化，请重试")
-            changed = False
-            if external:
-                self._save_arxiv_metadata(connection, expected.digest, external)
-                changed = True
-            source = Source(row["identity"], row["source_name"], expected.digest)
-            metadata = self._pdf_metadata(connection, source, parsed)
-            return self._fill_pdf_metadata(connection, expected.paper_id, metadata) or changed
+            if arxiv:
+                self._save_arxiv_metadata(connection, expected.digest, arxiv)
+            changes = []
+            self._fill_pdf_metadata(connection, expected.paper_id, parsed, changes)
+            current = self.current_paper(connection, expected.paper_id)
+            return (self._paper_record(current, raw=True), json.loads(current["manual_metadata"]), changes)
 
     def save_version(
         self, source: Source, metadata: Metadata, extracted: Extracted,
@@ -662,11 +675,22 @@ class Database:
         return cursor.lastrowid
 
     @staticmethod
-    def _paper_record(row: sqlite3.Row) -> dict:
+    def _paper_record(row: sqlite3.Row, *, raw: bool = False, normalized_keywords: bool = False) -> dict:
         paper_id = row["paper_id"]
+        authors = json.loads(row["authors"])
+        keywords = json.loads(row["keywords"])
+        if not raw:
+            authors = [author for author in (authors or []) if not missing_metadata(author)]
+            source = json.loads(row["metadata_sources"]).get("keywords", {}).get("kind", "unknown")
+            origin, terms = statistics_keywords(row["keywords"], row["metadata_sources"], row["first_page"])
+            # Preserve spelling and ordering in existing original and manually edited lists.
+            if normalized_keywords or source == "generated" or origin != source:
+                keywords = list(terms.values())
+            else:
+                keywords = keywords or []
         return {
-            "paper_id": paper_id, "title": row["title"], "authors": json.loads(row["authors"]),
-            "year": row["year"], "keywords": json.loads(row["keywords"]), "abstract": row["abstract"],
+            "paper_id": paper_id, "title": row["title"], "authors": authors,
+            "year": row["year"], "keywords": keywords, "abstract": row["abstract"],
             "source_name": row["source_name"], "source_path": row["source_path"],
             "version": row["version"], "version_count": row["version"], "page_count": row["page_count"],
             "text_status": row["text_status"],
@@ -674,29 +698,38 @@ class Database:
         }
 
     @staticmethod
-    def _write_metadata(connection: sqlite3.Connection, paper_id: int, metadata: Metadata) -> None:
+    def _write_metadata(connection: sqlite3.Connection, row: sqlite3.Row, metadata: Metadata) -> None:
+        keywords = json.dumps(metadata.keywords, ensure_ascii=False)
         connection.execute(
             "UPDATE papers SET title = ?, authors = ?, year = ?, keywords = ?, abstract = ?, metadata_sources = ? WHERE paper_id = ?",
-            (metadata.title, json.dumps(metadata.authors, ensure_ascii=False), metadata.year,
-             json.dumps(metadata.keywords, ensure_ascii=False), metadata.abstract,
-             json.dumps(metadata.sources, ensure_ascii=False), paper_id),
+            (metadata.title, json.dumps(metadata.authors, ensure_ascii=False), metadata.year, keywords,
+             metadata.abstract, json.dumps(metadata.sources, ensure_ascii=False), row["paper_id"]),
         )
+        old_kind = json.loads(row["metadata_sources"]).get("keywords", {}).get("kind")
+        new_kind = metadata.sources.get("keywords", {}).get("kind")
+        # The existing revision trigger already detects keyword value changes.
+        if keywords == row["keywords"] and old_kind != new_kind:
+            connection.execute("UPDATE search_index_meta SET revision = revision + 1 WHERE meta_id = 1")
 
-    def _fill_pdf_metadata(self, connection: sqlite3.Connection, paper_id: int, metadata: Metadata) -> bool:
+    def _fill_pdf_metadata(self, connection: sqlite3.Connection, paper_id: int, metadata: Metadata,
+                           changes: list | None = None) -> bool:
         row = self.current_paper(connection, paper_id)
-        record = self._paper_record(row)
+        record = self._paper_record(row, raw=True)
         manual = set(json.loads(row["manual_metadata"]))
         sources = json.loads(row["metadata_sources"])
         updated_sources = sources.copy()
-        missing = {field for field in FIELDS if not record[field] or (
-            isinstance(record[field], str) and not record[field].strip()
-        )}
+        missing = {field for field in FIELDS if missing_metadata(record[field])}
         if record["title"] == Path(record["source_name"]).stem:
             missing.add("title")
-        old_authors = {title_key(author) for author in record["authors"]}
-        if old_authors < {title_key(author) for author in metadata.authors}:
+        old_authors = {title_key(author) for author in (record["authors"] or []) if not missing_metadata(author)}
+        new_authors = {title_key(author) for author in metadata.authors}
+        confirmed = sources.get("authors", {}).get("kind") in {"original", "external", "manual"}
+        if (not confirmed and old_authors < new_authors) or (
+            old_authors == new_authors
+            and any(missing_metadata(author) for author in (record["authors"] or []))
+        ):
             missing.add("authors")
-        if same_title(record["title"], metadata.title) and metadata.sources.get("title", {}).get("kind") == "external":
+        if HAN_SPACE.sub("", record["title"]) == metadata.title:
             missing.add("title")
         if (sources.get("keywords", {}).get("kind") == "generated"
                 and metadata.sources.get("keywords", {}).get("kind") == "original"):
@@ -704,20 +737,31 @@ class Database:
         changed = False
         for field in FIELDS:
             candidate = getattr(metadata, field)
-            if field in manual or not candidate:
+            if field in manual:
                 continue
-            previous = tuple(record[field]) if field in {"authors", "keywords"} else record[field]
             evidence = metadata.sources.get(field)
-            if field in missing and candidate != previous:
+            previous = record[field]
+            comparable = tuple(previous or ()) if field in {"authors", "keywords"} else previous
+            repair = field in missing and bool(candidate)
+            if field == "keywords" and sources.get(field, {}).get("kind") == "generated" and not repair:
+                candidate = tuple(effective_keyword_labels(comparable, "generated").values())
+                evidence = sources.get(field) if candidate else None
+                repair = True
+            if repair and candidate != comparable:
                 record[field] = candidate
                 changed = True
                 if evidence:
                     updated_sources[field] = evidence
-            elif candidate == previous and field not in updated_sources and evidence:
+                else:
+                    updated_sources.pop(field, None)
+                if changes is not None:
+                    changes.append({"field": field, "previous": previous, "value": candidate,
+                                    "source": evidence or {"kind": "generated", "detail": "清理缺少可靠边界的自动关键词"}})
+            elif candidate == comparable and field not in updated_sources and evidence:
                 updated_sources[field] = evidence
         if not changed and sources == updated_sources:
             return False
-        self._write_metadata(connection, paper_id, Metadata(**{field: record[field] for field in FIELDS}, sources=updated_sources))
+        self._write_metadata(connection, row, Metadata(**{field: record[field] for field in FIELDS}, sources=updated_sources))
         return True
 
     def list_papers(self, page: int, page_size: int, query: str = "", kind: str | None = None, *,
@@ -833,7 +877,9 @@ class Database:
             row = self.current_paper(connection, paper_id)
             if row["deleted_at"] is not None:
                 raise LibraryError("paper_trashed", "文献已在回收站", 409)
-            existing = json.loads(row["keywords"])
+            existing = json.loads(row["keywords"]) or []
+            if json.loads(row["metadata_sources"]).get("keywords", {}).get("kind") == "generated":
+                existing = list(effective_keyword_labels(existing, "generated").values())
             existing_keys = keyword_labels(existing)
             added = [label for key, label in keywords.items() if key not in existing_keys]
             if added:
@@ -842,12 +888,12 @@ class Database:
 
     def _apply_manual_metadata(self, connection: sqlite3.Connection, row: sqlite3.Row, updates: dict) -> None:
         paper_id = row["paper_id"]
-        record = self._paper_record(row) | updates
+        record = self._paper_record(row, raw=True) | updates
         sources = json.loads(row["metadata_sources"])
         sources.update({field: {"kind": "manual", "detail": "人工保存"} for field in updates})
         metadata = Metadata(record["title"], record["authors"], record["year"],
                             record["keywords"], record["abstract"], sources)
-        self._write_metadata(connection, paper_id, metadata)
+        self._write_metadata(connection, row, metadata)
         manual = set(json.loads(row["manual_metadata"])) | updates.keys()
         connection.execute("UPDATE papers SET manual_metadata = ? WHERE paper_id = ?",
                            (json.dumps(sorted(manual)), paper_id))
@@ -877,7 +923,7 @@ class Database:
 
     def _search_records(self, connection: sqlite3.Connection) -> list[dict]:
         papers = {
-            row["paper_id"]: self._paper_record(row) | {
+            row["paper_id"]: self._paper_record(row, normalized_keywords=True) | {
                 "text_segments": [], "has_preview": bool(row["has_preview"]),
             }
             for row in connection.execute(ACTIVE_PAPERS + "ORDER BY p.paper_id")
@@ -916,7 +962,8 @@ class Database:
                                       "(SELECT strftime('%Y', v.created_at) FROM versions v "
                                       "WHERE v.paper_id = p.paper_id ORDER BY v.version LIMIT 1) AS intake_year FROM papers p "
                                       "WHERE p.deleted_at IS NULL").fetchall()
-        return [(row["year"], set(json.loads(row["authors"])), paper_file_type(row["source_name"]), row["intake_year"],
+        return [(row["year"], {author for author in json.loads(row["authors"]) or [] if not missing_metadata(author)},
+                 paper_file_type(row["source_name"]), row["intake_year"],
                  *statistics_keywords(row["keywords"], row["metadata_sources"], row["first_page"]))
                 for row in rows]
 
@@ -935,7 +982,8 @@ class Database:
     def recommendation_papers(connection: sqlite3.Connection) -> list[dict]:
         rows = connection.execute(ACTIVE_PAPERS + "ORDER BY p.paper_id")
         return [{"paper_id": row["paper_id"], "title": row["title"], "abstract": row["abstract"],
-                 "keywords": json.loads(row["keywords"])} for row in rows]
+                 "keywords": list(statistics_keywords(row["keywords"], row["metadata_sources"], row["first_page"])[1].values())}
+                for row in rows]
 
     @staticmethod
     def discovery_settings(connection: sqlite3.Connection) -> dict:
@@ -976,6 +1024,19 @@ class Database:
             (updated_at, json.dumps(items, ensure_ascii=False)),
         )
 
+    @staticmethod
+    def recommendation_fetch_state(connection: sqlite3.Connection) -> dict | None:
+        row = connection.execute("SELECT state FROM recommendation_fetch_state WHERE state_id = 1").fetchone()
+        return json.loads(row[0]) if row else None
+
+    @staticmethod
+    def save_recommendation_fetch_state(connection: sqlite3.Connection, state: dict) -> None:
+        connection.execute(
+            "INSERT INTO recommendation_fetch_state (state_id, state) VALUES (1, ?) "
+            "ON CONFLICT(state_id) DO UPDATE SET state = excluded.state",
+            (json.dumps(state, ensure_ascii=False),),
+        )
+
     def text_handoff(self, paper_id: int, version: int) -> dict:
         with self.connect() as connection:
             self._require_paper(connection, paper_id)
@@ -992,6 +1053,9 @@ class Database:
             raise LibraryError("paper_not_found", "文献不存在", 404)
         detail = self._paper_record(row) | self._handoff(connection, paper_id, row["version"])
         sources = json.loads(row["metadata_sources"])
+        keyword_origin, _ = statistics_keywords(row["keywords"], row["metadata_sources"], row["first_page"])
+        if keyword_origin == "original" and sources.get("keywords", {}).get("kind") != "original":
+            sources["keywords"] = {"kind": "original", "detail": "库内首页文本关键词栏"}
         manual = set(json.loads(row["manual_metadata"]))
         for field in FIELDS:
             if field in manual:

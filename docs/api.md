@@ -205,24 +205,52 @@
 
 ## 领域动态
 
-`GET /recommendations/settings` 返回自动提取和手动兴趣、订阅 URL、名称及启用状态。`PUT /recommendations/settings` 保存 `interests` 与 `feeds`，仅启用源参加刷新。`PUT /recommendations/favorite` 接受 `{"url":"…","enabled":true}`，成功返回 204。主响应附有 `latest_items`、`fetched_count` 和 `favorites`，最新列表按发布时间显示。`POST /arxiv/import` 下载原始 PDF 后走现有导入流程，使用最近绑定的目录并记录批次。
+| 方法与路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| GET /recommendations | 无 | 200，返回当前订阅缓存和按本地文献重新计算的推荐 |
+| POST /recommendations/fetch | 无 | 200，真实请求所有启用频道并返回逐频道结果，见下方状态说明 |
+| POST /recommendations/feeds/check | JSON，含 url、可选 name、platform、channel | 200，真实请求并解析订阅，返回条目数、样例标题和建议的平台/频道；地址无效或不含订阅条目返回 422 |
+| GET /recommendations/settings | 无 | 200，返回订阅、自动提取兴趣、手动兴趣和平台/频道计数 |
+| PUT /recommendations/settings | JSON `{"interests":[],"feeds":[…]}` | 200，保存设置；仅启用频道参与刷新和候选计数 |
+| PUT /recommendations/favorite | JSON `{"url":"…","enabled":true}` | 204，切换订阅条目收藏 |
+
+`PUT /recommendations/settings` 的每个频道包含 `url`、`name`、`platform`、`channel` 和 `enabled`。自定义地址须先经 `/recommendations/feeds/check` 真实联网验证，失败时不保存。停用频道不会删除其已缓存条目，但停用期间不参与刷新、候选计数和推荐；重新启用后可直接读取保留的缓存，无需再次联网。
+
+`GET /recommendations` 的 `mode` 为 `personalized`（存在本地文献或手动兴趣）或 `latest`。响应包含 `items`（最多 20 条个性化推荐）、`latest_items`（最多 20 条最新文献）、`favorites`、`fetched_count`、`candidate_count`、`feed_counts`、`feeds`、`feed_summary` 和 `last_fetch`。`candidate_count` 只统计当前启用频道的有效缓存条目；`feed_summary` 分别给出平台数、频道数和启用频道数。首次读取没有缓存时，`updated_at` 为 `null`，列表为空；前端在存在启用频道时会自动发起一次真实刷新。
+
+`POST /recommendations/fetch` 并发请求所有启用频道，先用稳定标识去重，再与现有缓存合并并保存。每次返回 `attempted_at`、`updated_at`、`status`、`feed_total`、`feed_ok`、`feed_failed`、`feeds`、`new_count`、`candidate_count`、`error` 和 `from_cache`。
+
+| 状态 | 含义 |
+| --- | --- |
+| `success` | 所有频道请求并解析成功。`updated_at` 更新；`new_count` 可为 0，零新增不是失败 |
+| `partial` | 至少一个频道成功，成功数据已去重合并并保存，失败频道保留原缓存；`updated_at` 更新，`feeds` 逐项给出失败原因 |
+| `failed` | 所有启用频道均失败。不写入新数据，保留上次成功缓存及原 `updated_at`，`from_cache` 表示是否仍有可展示缓存 |
+| `no_feeds` | 没有启用频道，不发起网络请求；已有缓存仍可读取 |
+
+`POST /recommendations/refresh` 保留为兼容入口，内部复用 fetch；全部失败时仍返回 503 `feed_unavailable`，并附带 `no_enabled_feeds` 或 `no_new_items` 标记。新页面使用分步的 `/fetch` 与 `/recommendations`，以便在排名阶段单独显示进度。
+
+`POST /arxiv/import` 下载原始 PDF 后走现有导入流程，使用最近绑定的目录并记录批次。
 
 `POST /arxiv/download` 接受 `{"identifier":"1810.04805"}`，也可传入带 `vN` 的编号或 arXiv 官方摘要页/PDF 链接。成功时返回原始 PDF 和 UTF-8 下载文件名。标题取自 arXiv 元数据，清理文件名字符并截断过长标题，末尾保留请求编号。标题不可用时使用编号。编号无效返回 422，PDF 获取失败返回 404 或 502。
 
 下载元数据按 PDF 的 SHA-256 保存在本地。随后从绑定目录导入该文件时，标题、作者和摘要可与同一份 PDF 关联，文件重命名仍可匹配；来源文件名、库内版本号和原始 PDF 字节照常保存。匹配时文献详情附有 `arxiv` 元数据，版本列表可返回 `arxiv_id`。其中 `doi` 为上游提供的 DOI（可缺省），`arxiv_doi` 为 arXiv DOI。已存在的手工元数据不会因重新导入而被覆盖。
 
-`GET /recommendations` 读取上次成功获取的订阅条目，按当前有效文献重新计算推荐。`POST /recommendations/refresh` 无需请求体，拉取并缓存真实 RSS 或 Atom 条目。默认订阅 arXiv 的 `cs.IR`、`cs.CL`、`cs.LG`、`stat.ML`，可以用 `PAPER_SEARCH_RSS_FEEDS` 覆盖配置。两者返回 `updated_at`、`mode`（`personalized` 或 `latest`）和最多 20 条 `items`。首次读取没有缓存时，`updated_at` 为 `null`，`items` 为空。空库时页面会自动发起首次刷新。
+默认订阅 arXiv 的 `cs.IR`、`cs.CL`、`cs.LG`、`stat.ML` 四个频道。`PAPER_SEARCH_RSS_FEEDS` 只在数据库尚未保存订阅设置时提供初始配置。
 
 | 条目字段 | 说明 |
 | --- | --- |
-| `title`、`url`、`source` | 标题、来源原文 HTTP(S) 链接、订阅源名称 |
+| `title`、`url`、`source` | 标题、来源原文 HTTP(S) 链接、订阅平台名称 |
+| `channel`、`feed_url` | 条目所属频道显示名和订阅地址 |
 | `authors`、`categories` | 作者和研究分类字符串数组，来源未提供时为空 |
 | `abstract`、`published_at` | 摘要缺失时为空字符串，发布日期未知时为 `null`。arXiv RSS 日期表示公告日期，跨分类公告和修订也可能产生新的公告日期 |
-| `relevance`、`reason` | 0 至 1 的余弦相似度及推荐理由。空库时 `relevance` 为 `null` |
-| `matched_keywords`、`related_papers` | 最多 5 个关键词或共现词、最多 3 条有效的本地关联文献（`paper_id`、`title`），关联文献按相似度降序，同分按编号升序 |
+| `relevance`、`reason` | 0 至 1 的余弦相似度及由实际匹配生成的推荐理由。空库或最新视图为 `null` |
+| `match_source` | `local_paper`、`interest` 或 `latest`，说明本次推荐主要命中的画像 |
+| `matched_keywords`、`related_papers` | 最多 5 个匹配关键词或共现词、最多 3 条有效的本地关联文献（`paper_id`、`title`），关联文献按相似度降序，同分按编号升序 |
+| `related_evidence` | 每条关联文献的实际相似度和共同关键词，用于详情页证据 |
+| `evidence` | 命中画像、共享文本特征数量及权重最高的特征词；最新视图为 `null` |
 
-个性化模式复用检索分词器和字段权重，对本地有效文献的标题、摘要及关键词，与订阅条目的标题及摘要统一计算 TF-IDF。推荐分数取与任一库内文献的最高余弦相似度，低于 0.08 的条目和与库内标题完全相同的条目不返回。按分数降序，同分按发布日期降序、链接升序排序。空库时按日期和链接展示最新订阅，未知日期排在有日期的条目之后。
+个性化模式复用检索分词器和字段权重，对本地有效文献的标题、摘要及关键词，以及手动兴趣，与订阅条目的标题及摘要统一计算 TF-IDF。推荐分数取与任一画像的最高余弦相似度，低于 0.08 的条目和与库内标题完全相同的条目不返回。按分数降序，同分按发布日期降序、链接升序排序。空库且无手动兴趣时按日期和链接展示最新订阅，未知日期排在有日期的条目之后。修改兴趣或启停频道后，下一次读取即重新计算。
 
-同一 arXiv 编号的版本链接、摘要页和 PDF 链接合并，原文链接统一指向 arXiv 摘要页。其他来源按链接去重，忽略片段、主机大小写和默认端口，保留路径和查询参数。重复时优先保留日期较新的记录，同日期沿用订阅配置和条目出现顺序。刷新响应中的 `new_count` 是本次去重后相较上次缓存新增的论文数。没有获取到条目时返回 0。
+同一 arXiv 编号的版本链接、摘要页和 PDF 链接合并，原文链接统一指向 arXiv 摘要页。其他来源按链接去重，忽略片段、主机大小写和默认端口，保留路径和查询参数。重复时优先保留日期较新的记录，同日期沿用订阅配置和条目出现顺序。`new_count` 是本次去重后相较完整缓存新增的论文数，零新增表示请求与解析成功但没有新条目。
 
-任一订阅源拉取或解析失败时，刷新返回 503 和错误码 `feed_unavailable`，保留缓存及其原时间。默认源无公告且尚无缓存时，使用 arXiv 官方 Atom 接口获取最近投稿。订阅和回退均无条目时，刷新额外返回 `no_new_items: true`，并保留已有缓存。缓存位于本机 SQLite，读取过程无需访问网络。库内导入、编辑、回收或恢复后均按最新元数据处理。订阅配置和复现步骤见 [第三阶段 RSS 验收](stage-3-rss.md)。
+只有至少一个频道成功时，刷新才更新候选缓存和 `updated_at`；失败频道不会清空其旧条目。候选缓存位于本机 SQLite，读取、搜索和推荐均无需访问网络。库内导入、编辑、回收或恢复后均按最新元数据处理；导入某篇候选论文后，它会从个性化推荐中排除，并作为本地文献参与其余条目的相似度计算。订阅配置和验收步骤见 [第三阶段 RSS 验收](stage-3-rss.md)。

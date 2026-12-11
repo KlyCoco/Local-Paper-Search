@@ -24,12 +24,19 @@ class FeedError(Exception):
 class Feed:
     url: str
     name: str = ""
+    platform: str = ""
+    channel: str = ""
 
 
-DEFAULT_FEEDS = (Feed("https://rss.arxiv.org/rss/cs.IR+cs.CL+cs.LG+stat.ML", "arXiv"),)
+DEFAULT_FEEDS = (
+    Feed("https://rss.arxiv.org/rss/cs.IR", "arXiv cs.IR", "arXiv", "cs.IR 信息检索"),
+    Feed("https://rss.arxiv.org/rss/cs.CL", "arXiv cs.CL", "arXiv", "cs.CL 计算语言学"),
+    Feed("https://rss.arxiv.org/rss/cs.LG", "arXiv cs.LG", "arXiv", "cs.LG 机器学习"),
+    Feed("https://rss.arxiv.org/rss/stat.ML", "arXiv stat.ML", "arXiv", "stat.ML 统计学习"),
+)
 ARXIV_RECENT = Feed(
     "https://export.arxiv.org/api/query?search_query=cat%3Acs.IR%20OR%20cat%3Acs.CL%20OR%20cat%3Acs.LG%20OR%20cat%3Astat.ML"
-    "&sortBy=submittedDate&sortOrder=descending&max_results=25", "arXiv",
+    "&sortBy=submittedDate&sortOrder=descending&max_results=25", "arXiv 最近提交", "arXiv", "最近提交",
 )
 TIMEOUT = 8
 MAX_BYTES = 5 * 1024 * 1024
@@ -46,6 +53,9 @@ class Article:
     authors: tuple[str, ...] = ()
     categories: tuple[str, ...] = ()
     feed_url: str = ""
+    channel: str = ""
+    stable_id: str = ""
+    revision: int = 0
 
 
 def web_url(value: str) -> str | None:
@@ -81,9 +91,12 @@ def configured_feeds() -> list[Feed]:
             raise FeedError("RSS 配置中的每个订阅源须为对象")
         url = entry.get("url")
         name = entry.get("name", "")
-        if not isinstance(url, str) or not web_url(url.strip()) or not isinstance(name, str):
+        platform = entry.get("platform", "")
+        channel = entry.get("channel", "")
+        if (not isinstance(url, str) or not web_url(url.strip())
+                or not all(isinstance(value, str) for value in (name, platform, channel))):
             raise FeedError("RSS 订阅源须提供有效的 HTTP(S) 地址及可选名称")
-        feeds.append(Feed(url.strip(), name.strip()))
+        feeds.append(Feed(url.strip(), name.strip(), platform.strip(), channel.strip()))
     return feeds
 
 
@@ -175,7 +188,8 @@ def parse_articles(content: bytes, feed: Feed, base_url: str) -> list[Article]:
         entries = children(channel, "entry")
     else:
         raise FeedError("响应不是 RSS 或 Atom 订阅文档")
-    source = feed.name or plain_text(field(channel, "title")) or urlsplit(feed.url).hostname
+    source = feed.platform or feed.name or plain_text(field(channel, "title")) or urlsplit(feed.url).hostname
+    feed_channel = feed.channel or (feed.name if feed.platform else "")
     articles = []
     for entry in entries:
         url = article_url(entry, base_url)
@@ -196,11 +210,19 @@ def parse_articles(content: bytes, feed: Feed, base_url: str) -> list[Article]:
         if creator:
             authors.extend(re.split(r"[,;]", creator))
         categories = (category.get("term") or category.text or "" for category in children(entry, "category"))
+        revision = re.search(r"v(\d{1,8})(?:\.pdf)?$", urlsplit(url).path, re.I) if identifier else None
+        parts = urlsplit(url)
+        doi = (parts.path.lstrip("/") if parts.hostname in {"doi.org", "dx.doi.org"} else field(entry, "doi"))
+        stable_id = ""
+        if doi and re.fullmatch(r"10\.\d{4,9}/\S+", doi, re.I):
+            stable_id = "doi:" + doi.casefold()
+        elif entry_id := field(entry, "guid", "id"):
+            stable_id = "feed:" + feed.url + "#" + entry_id
         articles.append(Article(
             title, url, source, publication_date(field(entry, "pubDate", "published", "date", "updated")), abstract,
             tuple(dict.fromkeys(author.strip() for author in authors if author.strip())),
             tuple(dict.fromkeys(category.strip() for category in categories if category.strip())),
-            feed.url,
+            feed.url, feed_channel, stable_id, int(revision[1]) if revision else 0,
         ))
     if entries and not articles:
         raise FeedError("订阅中没有带有效标题和链接的条目")

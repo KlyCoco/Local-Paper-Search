@@ -2,22 +2,178 @@ import * as THREE from 'three';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { colors, sceneConfig } from './universeConfig.js';
-import surfaceUrl from './textures/star-surface.png';
-import grainUrl from './textures/photosphere-grain.png';
-import glowUrl from './textures/soft-glow.png';
-import sparkleUrl from './textures/sparkle.png';
-import nebulaUrl from './textures/nebula-mist.png';
-import spaceUrl from './textures/deep-space.png';
+import { seedFor } from './universeLayout.js';
+import { PLANET_SURFACES, createPlanetTextures, disposePlanetTextures } from './universePlanetTextures.js';
+import { createUniverseBackdrop } from './universeBackdrop.js';
+import { createOrbitEffects } from './universeOrbitEffects.js';
+import nebulaUrl from './textures/nebula.webp';
+import galaxyUrl from './textures/galaxy.webp';
+
+const SURFACES = Object.fromEntries(PLANET_SURFACES.map(surface => [surface.key, surface]));
+
+const PLANET_VERTEX = `
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPosition;
+  void main() {
+    vUv = uv;
+    vec4 world = modelMatrix * vec4(position, 1.);
+    vWorldPosition = world.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * world;
+  }`;
+
+const PLANET_FRAGMENT = `
+  uniform sampler2D map;
+  uniform vec3 tint, rimColor, sunPosition;
+  uniform float atmosphere, emphasis, dim, bumpStrength;
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPosition;
+
+  float luma(vec3 color) {
+    return dot(color, vec3(.299, .587, .114));
+  }
+
+  void main() {
+    vec3 base = texture2D(map, vUv).rgb;
+    vec3 albedo = base * tint;
+    vec3 normal = normalize(vWorldNormal);
+    vec3 helper = abs(normal.y) < .985 ? vec3(0., 1., 0.) : vec3(1., 0., 0.);
+    vec3 tangent = normalize(cross(helper, normal));
+    vec3 bitangent = cross(normal, tangent);
+    float center = luma(base);
+    float deltaX = luma(texture2D(map, vUv + vec2(.0026, 0.)).rgb);
+    float deltaY = luma(texture2D(map, vUv + vec2(0., .0052)).rgb);
+    normal = normalize(normal + (tangent * (center - deltaX) + bitangent * (center - deltaY)) * bumpStrength * 10.);
+
+    vec3 sunDir = normalize(sunPosition - vWorldPosition);
+    vec3 viewDir = normalize(cameraPosition - vWorldPosition);
+    float ndl = dot(normal, sunDir);
+    float day = smoothstep(-.16, .52, ndl);
+
+    vec3 color = albedo * (.2 + day * 1.22);
+    color += albedo * vec3(.3, .4, .62) * max(dot(normal, viewDir), 0.) * .2;
+    color += albedo * vec3(1., .5, .2) * pow(1. - clamp(ndl, 0., 1.), 4.) * .3 * day;
+    float specular = pow(max(dot(reflect(-sunDir, normal), viewDir), 0.), 34.) * .22;
+    color += vec3(1., .93, .8) * specular;
+
+    float rim = pow(1. - max(dot(normal, viewDir), 0.), 3.);
+    float lit = smoothstep(-.42, .62, ndl);
+    color += rimColor * rim * atmosphere * (.22 + .78 * lit);
+    color += rimColor * rim * atmosphere * .2;
+    color += albedo * rimColor * emphasis * .55;
+    color += rimColor * rim * emphasis * 1.1;
+
+    gl_FragColor = vec4(color * dim, 1.);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }`;
+
+const SUN_VERTEX = PLANET_VERTEX;
+
+const SUN_FRAGMENT = `
+  uniform sampler2D plasma;
+  uniform float time, dim, emphasis;
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPosition;
+  void main() {
+    vec2 uv1 = vUv + vec2(time * .0018, time * .0007);
+    vec2 uv2 = vUv * 1.9 + vec2(time * -.0014, time * .0024);
+    float a = texture2D(plasma, uv1).r;
+    float b = texture2D(plasma, uv2).r;
+    float heat = clamp(pow(a * .66 + b * .34, 2.1), 0., 1.);
+    vec3 color = mix(vec3(.72, .12, .01), vec3(1., .38, .04), smoothstep(.02, .42, heat));
+    color = mix(color, vec3(1., .68, .22), smoothstep(.42, .82, heat));
+    color = mix(color, vec3(1., .89, .6), smoothstep(.84, 1., heat));
+    color *= (.34 + .5 * heat) * vec3(1., .88, .7);
+    vec3 normal = normalize(vWorldNormal);
+    vec3 viewDir = normalize(cameraPosition - vWorldPosition);
+    float limb = pow(1. - max(dot(normal, viewDir), 0.), 2.2);
+    color += vec3(1., .48, .1) * limb * .6;
+    color += vec3(1., .85, .55) * emphasis * .3;
+    gl_FragColor = vec4(color * dim, 1.);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }`;
+
+const HALO_VERTEX = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+  }`;
+
+const HALO_FRAGMENT = `
+  uniform vec3 color;
+  uniform float opacity;
+  varying vec2 vUv;
+  void main() {
+    vec2 p = vUv - .5;
+    float radius = length(p) * 2.;
+    float glow = exp(-radius * radius * 3.2) * .7 + exp(-radius * radius * 15.) * .45;
+    glow *= smoothstep(1., .66, radius);
+    gl_FragColor = vec4(color, glow * opacity);
+    #include <colorspace_fragment>
+  }`;
+
+const CORONA_FRAGMENT = `
+  uniform vec3 tint;
+  uniform float opacity, spin, rayCount, sharpen;
+  varying vec2 vUv;
+  void main() {
+    vec2 p = vUv - .5;
+    float radius = length(p) * 2.;
+    float angle = atan(p.y, p.x) + spin;
+    float rays = pow(.5 + .5 * cos(angle * rayCount), sharpen)
+      + .55 * pow(.5 + .5 * cos(angle * (rayCount * .5) + 1.7), sharpen * .7);
+    float halo = exp(-radius * radius * 3.4);
+    float ring = exp(-pow((radius - .56) * 4.2, 2.));
+    float mask = smoothstep(.16, .38, radius) * smoothstep(1., .52, radius);
+    float light = (halo * .62 + ring * (.16 + rays * .8)) * mask;
+    gl_FragColor = vec4(tint * (light * opacity * 1.55), light * opacity);
+    #include <colorspace_fragment>
+  }`;
+
+const RING_VERTEX = `
+  varying vec2 vLocal;
+  varying float vAngle;
+  void main() {
+    vLocal = position.xy;
+    vAngle = atan(position.y, position.x);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+  }`;
+
+const RING_FRAGMENT = `
+  uniform sampler2D noise;
+  uniform vec3 colorA, colorB;
+  uniform float innerRadius, outerRadius, opacity, bandFrequency;
+  varying vec2 vLocal;
+  varying float vAngle;
+  void main() {
+    float radius = length(vLocal);
+    float t = (radius - innerRadius) / (outerRadius - innerRadius);
+    if (t < 0. || t > 1.) discard;
+    float detail = texture2D(noise, vec2(vAngle / 6.2831853, (radius - innerRadius) / (outerRadius - innerRadius) * .6)).r;
+    float bands = sin(t * bandFrequency + detail * 7.) * .5 + .5;
+    float lane = smoothstep(0., .06, t) * (1. - smoothstep(.84, 1., t));
+    float gap = .55 + .45 * smoothstep(.03, .09, abs(fract(t * 7.) - .5));
+    vec3 color = mix(colorA, colorB, detail);
+    gl_FragColor = vec4(color, bands * lane * gap * opacity * (0.4 + 0.6 * detail));
+    #include <colorspace_fragment>
+  }`;
 
 export async function loadUniverseTextures() {
   const loader = new THREE.TextureLoader();
   const entries = Object.entries({
-    surface: surfaceUrl, grain: grainUrl, glow: glowUrl,
-    sparkle: sparkleUrl, mist: nebulaUrl, sky: spaceUrl
+    nebula: nebulaUrl,
+    galaxy: galaxyUrl
   });
   const loaded = await Promise.allSettled(entries.map(async ([name, url]) => {
     const texture = await loader.loadAsync(url);
-    texture.colorSpace = name === 'surface' ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
     return [name, texture];
   }));
   const textures = Object.fromEntries(loaded.filter(item => item.status === 'fulfilled').map(item => item.value));
@@ -26,175 +182,17 @@ export async function loadUniverseTextures() {
     disposeUniverseTextures(textures);
     throw failure.reason;
   }
-  textures.surface.wrapS = textures.grain.wrapS = THREE.RepeatWrapping;
-  textures.grain.anisotropy = 4;
+  textures.nebula.wrapS = THREE.RepeatWrapping;
+  textures.galaxy.wrapS = THREE.RepeatWrapping;
+  textures.planets = createPlanetTextures();
   return textures;
 }
 
 export function disposeUniverseTextures(textures) {
-  Object.values(textures).forEach(texture => texture.dispose());
-}
-
-function featherSprite(shader) {
-  shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', [
-    '#include <map_fragment>',
-    '#ifdef USE_MAP',
-    '  vec2 edge = min(vMapUv, 1.0 - vMapUv);',
-    '  diffuseColor.a *= smoothstep(0.0, 0.22, min(edge.x, edge.y));',
-    '#endif'
-  ].join('\n'));
-}
-
-function sprite(texture, tint, width, height, opacity) {
-  const object = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: texture, color: tint, opacity, transparent: true, depthWrite: false,
-    blending: THREE.AdditiveBlending, toneMapped: false
-  }));
-  object.material.onBeforeCompile = featherSprite;
-  object.scale.set(width, height, 1);
-  object.raycast = () => {};
-  return object;
-}
-
-function createDeepStars(texture) {
-  THREE.MathUtils.seededRandom(1979);
-  const random = () => THREE.MathUtils.seededRandom();
-  const starColors = colors.dust.map(color => new THREE.Color(color));
-  const far = { positions: [], shades: [] };
-  const near = { positions: [], shades: [] };
-  for (let i = 0; i < sceneConfig.dustCount; i++) {
-    const field = i % 13 === 0 ? near : far;
-    const rad = field === near ? 255 + random() * 540 : 475 + random() * 1380;
-    const height = 2 * random() - 1;
-    const angle = random() * 2 * Math.PI;
-    const plane = rad * Math.sqrt(1 - height * height);
-    field.positions.push(plane * Math.cos(angle), rad * height, plane * Math.sin(angle));
-    const shade = 0.25 + Math.pow(random(), 3) * 0.75;
-    const tint = starColors[Math.floor(random() * starColors.length)];
-    field.shades.push(tint.r * shade, tint.g * shade, tint.b * shade);
-  }
-  return [far, near].map((field, index) => {
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(field.positions, 3));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(field.shades, 3));
-    return new THREE.Points(geometry, new THREE.PointsMaterial({
-      map: texture, size: index ? 7.4 : 4.9, opacity: index ? 0.55 : 0.75,
-      vertexColors: true, transparent: true, alphaTest: 0.025, depthWrite: false,
-      blending: THREE.AdditiveBlending, toneMapped: false
-    }));
+  Object.values(textures).forEach(texture => {
+    if (texture && texture.isTexture) texture.dispose();
   });
-}
-
-function atmosphere() {
-  return new THREE.Mesh(
-    new THREE.SphereGeometry(sceneConfig.radius, 72, 48),
-    new THREE.ShaderMaterial({
-      uniforms: {
-        tint: { value: new THREE.Color(colors.atmosphere) },
-        lightDirection: { value: new THREE.Vector3(0.79, 0.44, -0.41).normalize() }
-      },
-      vertexShader: [
-        'varying vec3 point;',
-        'varying vec3 surfaceNormal;',
-        'void main() {',
-        '  point = (modelMatrix * vec4(position, 1.0)).xyz;',
-        '  surfaceNormal = normalize(mat3(modelMatrix) * normal);',
-        '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
-        '}'
-      ].join('\n'),
-      fragmentShader: [
-        'uniform vec3 tint;',
-        'uniform vec3 lightDirection;',
-        'varying vec3 point;',
-        'varying vec3 surfaceNormal;',
-        'void main() {',
-        '  vec3 normal = normalize(surfaceNormal);',
-        '  vec3 sight = normalize(cameraPosition - point);',
-        '  float rim = 1.0 - max(0.0, dot(normal, sight));',
-        '  float illumination = 0.29 + 0.71 * pow(max(0.0, dot(normal, lightDirection)), 1.4);',
-        '  float opacity = (0.072 * pow(rim, 4.3) + 0.23 * pow(rim, 14.0)) * illumination;',
-        '  gl_FragColor = vec4(tint, opacity);',
-        '  #include <colorspace_fragment>',
-        '}'
-      ].join('\n'),
-      side: THREE.FrontSide, transparent: true, depthWrite: false,
-      blending: THREE.AdditiveBlending, toneMapped: false
-    })
-  );
-}
-
-function createOrbit(radius, index) {
-  const widths = [6.4, 2.5, 1.9];
-  const inclinations = [[1.38, 0.04, -0.16], [0.74, -0.51, 0.29], [1.19, 0.67, 0.66]];
-  const width = widths[index];
-  const orbit = new THREE.Mesh(
-    new THREE.RingGeometry(radius - width, radius + width, 180),
-    new THREE.ShaderMaterial({
-      uniforms: {
-        tint: { value: new THREE.Color(colors.orbit[index]) },
-        radius: { value: radius },
-        width: { value: width },
-        phase: { value: index * 2.1 },
-        brightness: { value: [0.25, 0.24, 0.18][index] }
-      },
-      vertexShader: [
-        'varying vec2 local;',
-        'void main() {',
-        '  local = position.xy;',
-        '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
-        '}'
-      ].join('\n'),
-      fragmentShader: [
-        'uniform vec3 tint;',
-        'uniform float radius;',
-        'uniform float width;',
-        'uniform float phase;',
-        'uniform float brightness;',
-        'varying vec2 local;',
-        'void main() {',
-        '  float angle = atan(local.y, local.x);',
-        '  float spread = (length(local) - radius) / width;',
-        '  float core = exp(-spread * spread * 35.0);',
-        '  float edge = exp(-spread * spread * 6.0);',
-        '  float light = 0.26 + 0.74 * pow(0.5 + 0.5 * cos(angle + phase), 2.0);',
-        '  gl_FragColor = vec4(tint, brightness * (0.68 * core + 0.32 * edge) * light);',
-        '  #include <colorspace_fragment>',
-        '}'
-      ].join('\n'),
-      side: THREE.DoubleSide, transparent: true, depthWrite: false,
-      blending: THREE.AdditiveBlending, toneMapped: false
-    })
-  );
-  orbit.rotation.set(...inclinations[index]);
-  return orbit;
-}
-
-function createSpace(textures) {
-  const space = new THREE.Group();
-  const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(2250, 36, 20),
-    new THREE.MeshBasicMaterial({ map: textures.sky, color: '#c7a5ff', side: THREE.BackSide, toneMapped: false })
-  );
-  space.add(sky, ...createDeepStars(textures.sparkle));
-
-  const anchor = sprite(textures.glow, '#715793', 1460, 1170, 0.22);
-  anchor.position.set(20, -30, -170);
-  space.add(anchor);
-  const veils = [
-    { position: [-132, 40, -235], tint: '#9b73d1', size: [840, 555], opacity: 0.146, angle: -0.24 },
-    { position: [96, -66, -81], tint: '#a47ec4', size: [572, 385], opacity: 0.095, angle: 0.86 },
-    { position: [18, 120, 176], tint: '#8172bd', size: [506, 322], opacity: 0.061, angle: 2.35 }
-  ];
-  for (const veil of veils) {
-    const mist = sprite(textures.mist, veil.tint, ...veil.size, veil.opacity);
-    mist.material.rotation = veil.angle;
-    mist.position.fromArray(veil.position);
-    space.add(mist);
-  }
-  const boundary = atmosphere();
-  space.add(boundary);
-  sceneConfig.orbitRadii.forEach((radius, index) => space.add(createOrbit(radius, index)));
-  return space;
+  if (textures.planets) disposePlanetTextures(textures.planets);
 }
 
 export function isSoftwareRenderer(renderer) {
@@ -222,57 +220,271 @@ function installBloom(graph) {
   };
 }
 
+function halo(color, opacity) {
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.ShaderMaterial({
+      uniforms: { color: { value: new THREE.Color(color) }, opacity: { value: opacity } },
+      vertexShader: HALO_VERTEX,
+      fragmentShader: HALO_FRAGMENT,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false
+    })
+  );
+  mesh.raycast = () => {};
+  mesh.renderOrder = 2;
+  return mesh;
+}
+
+function corona(tint, opacity, rayCount = 6, sharpen = 14) {
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.ShaderMaterial({
+      uniforms: {
+        tint: { value: new THREE.Color(tint) },
+        opacity: { value: opacity },
+        spin: { value: 0 },
+        rayCount: { value: rayCount },
+        sharpen: { value: sharpen }
+      },
+      vertexShader: HALO_VERTEX,
+      fragmentShader: CORONA_FRAGMENT,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false
+    })
+  );
+  mesh.raycast = () => {};
+  mesh.renderOrder = 3;
+  return mesh;
+}
+
+function planetTint(node, surface) {
+  const cool = seedFor('tone/' + node.id) > 0.5;
+  const tint = new THREE.Color(cool ? '#e6efff' : '#fff0dd');
+  const rim = new THREE.Color(surface.rim);
+  return tint.lerp(rim, node.layer === 'outer' ? 0.1 : 0.14);
+}
+
+function surfaceFor(node) {
+  const hash = seedFor('surface/' + node.id);
+  if (node.layer === 'inner') {
+    if (hash < 0.26) return 'terran';
+    if (hash < 0.44) return 'ocean';
+    if (hash < 0.68) return 'gasAmber';
+    if (hash < 0.85) return 'gasViolet';
+    return 'ice';
+  }
+  if (hash < 0.34) return 'rockyWarm';
+  if (hash < 0.58) return 'rockyCool';
+  if (hash < 0.74) return 'ice';
+  if (hash < 0.86) return 'gasTeal';
+  if (hash < 0.94) return 'gasAmber';
+  return 'ocean';
+}
+
+function planetMaterial(node, textures, sunPosition) {
+  const key = surfaceFor(node);
+  const surface = SURFACES[key];
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      map: { value: textures.planets[key] },
+      tint: { value: planetTint(node, surface) },
+      rimColor: { value: new THREE.Color(surface.rim) },
+      sunPosition: { value: sunPosition },
+      atmosphere: { value: node.layer === 'inner' ? 0.92 : 0.46 },
+      emphasis: { value: 0 },
+      dim: { value: 0 },
+      bumpStrength: { value: surface.bump }
+    },
+    vertexShader: PLANET_VERTEX,
+    fragmentShader: PLANET_FRAGMENT
+  });
+}
+
+function planetRing(node, textures) {
+  const warm = seedFor('ringtone/' + node.id) > 0.4;
+  const mesh = new THREE.Mesh(
+    new THREE.RingGeometry(1.42, 2.26, 96, 1),
+    new THREE.ShaderMaterial({
+      uniforms: {
+        noise: { value: textures.nebula },
+        colorA: { value: new THREE.Color(warm ? '#e8c48f' : '#a9dcff') },
+        colorB: { value: new THREE.Color(warm ? '#fff0cc' : '#e8f7ff') },
+        innerRadius: { value: 1.42 },
+        outerRadius: { value: 2.26 },
+        opacity: { value: 0.62 },
+        bandFrequency: { value: 96 }
+      },
+      vertexShader: RING_VERTEX,
+      fragmentShader: RING_FRAGMENT,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false
+    })
+  );
+  mesh.rotation.x = -Math.PI / 2 + (seedFor('ringtilt/' + node.id) - 0.5) * 0.55;
+  mesh.rotation.z = (seedFor('ringroll/' + node.id) - 0.5) * 0.6;
+  mesh.raycast = () => {};
+  mesh.renderOrder = 1;
+  return mesh;
+}
+
+function backgroundGiant(giant, textures, sunPosition) {
+  const group = new THREE.Group();
+  group.position.set(...giant.position);
+  const surface = SURFACES[giant.surface];
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      map: { value: textures.planets[giant.surface] },
+      tint: { value: new THREE.Color('#eef4ff') },
+      rimColor: { value: new THREE.Color(surface.rim) },
+      sunPosition: { value: sunPosition },
+      atmosphere: { value: 0.85 },
+      emphasis: { value: 0 },
+      dim: { value: 0.55 },
+      bumpStrength: { value: surface.bump }
+    },
+    vertexShader: PLANET_VERTEX,
+    fragmentShader: PLANET_FRAGMENT
+  });
+  const body = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), material);
+  body.scale.setScalar(giant.size);
+  body.rotation.set(...giant.tilt);
+  group.add(body);
+  if (giant.ring) {
+    const ring = planetRing({ id: 'background/ring', layer: 'inner' }, textures);
+    ring.geometry.dispose();
+    ring.geometry = new THREE.RingGeometry(1.35, 2.75, 128, 1);
+    ring.material.uniforms.innerRadius.value = 1.35;
+    ring.material.uniforms.outerRadius.value = 2.75;
+    ring.material.uniforms.bandFrequency.value = 34;
+    ring.material.uniforms.opacity.value = 0.46;
+    ring.scale.setScalar(giant.size * 1.15);
+    ring.rotation.set(-Math.PI / 2 + 0.35, 0, 0.2);
+    group.add(ring);
+  }
+  const glow = halo(surface.rim, 0.24);
+  glow.scale.setScalar(giant.size * 4.4);
+  group.add(glow);
+  group.userData.body = body;
+  group.userData.glow = glow;
+  return group;
+}
+
 export function createUniverseVisuals(graph, textures) {
-  const background = createSpace(textures);
+  const background = new THREE.Group();
+  const backdrop = createUniverseBackdrop(textures);
+  const orbits = createOrbitEffects();
+  background.add(backdrop.group, orbits.group);
+  const sunPosition = new THREE.Vector3();
+  const giants = sceneConfig.backgroundGiants.map(giant => backgroundGiant(giant, textures, sunPosition));
+  giants.forEach(giant => background.add(giant));
   const removeBloom = installBloom(graph);
-  const tone = graph.renderer();
-  tone.toneMapping = THREE.ACESFilmicToneMapping;
-  tone.toneMappingExposure = 1.03;
+  const renderer = graph.renderer();
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.06;
   graph.scene().add(background);
 
-  const key = new THREE.DirectionalLight('#f2e8ff', 2.32);
-  key.position.set(-110, 220, 135);
-  const rim = new THREE.DirectionalLight('#b49af4', 1.5);
-  rim.position.set(185, -40, -165);
-  graph.lights([new THREE.HemisphereLight('#c4b4e6', '#2c2148', 0.67), key, rim]);
+  const planets = [];
+  let ringed = new Set();
+  let clock = 0;
 
   function star(node) {
     const group = new THREE.Group();
-    const tint = colors[node.layer];
     const core = node.layer === 'core';
     const outer = node.layer === 'outer';
-    const segments = core ? [40, 27] : outer ? [9, 7] : [18, 13];
-    // Graph object disposal releases its material maps, so each star owns its texture handles.
-    const grain = outer ? null : textures.grain.clone();
-    const material = new THREE.MeshStandardMaterial({
-      color: tint, map: grain, bumpMap: grain, bumpScale: core ? 0.039 : 0.016,
-      roughness: core ? 0.73 : 0.84, metalness: 0.03, transparent: true,
-      emissive: core ? colors.coreEmission : tint,
-      emissiveIntensity: core ? 1.28 : outer ? 0.26 : 0.35,
-      emissiveMap: core ? textures.surface.clone() : null
-    });
-    const body = new THREE.Mesh(new THREE.SphereGeometry(1, ...segments), material);
-    body.rotation.y = Math.PI * (node.x - node.z) / sceneConfig.radius;
-    const hit = new THREE.Mesh(
-      new THREE.SphereGeometry(outer ? 1.65 : 1.17, 8, 6),
-      new THREE.MeshBasicMaterial({ visible: false })
-    );
-    group.add(body, hit);
-    const halo = outer ? null : sprite(textures.glow.clone(), tint, core ? 6.2 : 3.85, core ? 6.2 : 3.85, core ? 0.43 : 0.19);
-    if (halo) {
-      halo.position.z = -0.12;
-      group.add(halo);
+
+    if (core) {
+      const material = new THREE.ShaderMaterial({
+        uniforms: {
+          plasma: { value: textures.planets.sun },
+          time: { value: 0 },
+          dim: { value: 0 },
+          emphasis: { value: 0 }
+        },
+        vertexShader: SUN_VERTEX,
+        fragmentShader: SUN_FRAGMENT
+      });
+      const body = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 48), material);
+      const flare = corona('#ffd9a0', 0.34, 6, 16);
+      flare.material.uniforms.opacity.value = 0;
+      flare.scale.setScalar(6.4);
+      const blueFlare = corona('#cfe4ff', 0.2, 9, 22);
+      blueFlare.material.uniforms.opacity.value = 0;
+      blueFlare.scale.setScalar(4.4);
+      const glow = halo('#ffbd6e', 0.26);
+      glow.material.uniforms.opacity.value = 0;
+      glow.scale.setScalar(6.6);
+      const hit = new THREE.Mesh(
+        new THREE.SphereGeometry(1.4, 10, 8),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      group.add(body, glow, flare, blueFlare, hit);
+      const visual = {
+        group, body, material, kind: 'sun',
+        halos: [{ mesh: glow, base: 0.26 }],
+        coronas: [{ mesh: flare, base: 0.34 }, { mesh: blueFlare, base: 0.2 }],
+        glows: [
+          { mesh: glow, base: 0.26 },
+          { mesh: flare, base: 0.34 },
+          { mesh: blueFlare, base: 0.2 }
+        ],
+        spin: 0.014
+      };
+      planets.push(visual);
+      node.visual = visual;
+      group.scale.setScalar(node.size);
+      return group;
     }
 
-    const flecks = core ? Array.from({ length: 3 }, () => {
-      const particle = sprite(textures.sparkle.clone(), tint, 0.39, 0.39, 0.6);
-      group.add(particle);
-      return particle;
-    }) : [];
-    material.addEventListener('dispose', () => material.emissiveMap?.dispose());
-    node.visual = { group, body, material, halo, flecks };
+    const key = surfaceFor(node);
+    const surface = SURFACES[key];
+    const material = planetMaterial(node, textures, sunPosition);
+    const body = new THREE.Mesh(
+      new THREE.SphereGeometry(1, outer ? 20 : 48, outer ? 14 : 32),
+      material
+    );
+    body.rotation.y = seedFor('spin/' + node.id) * Math.PI * 2;
+    const prominence = Math.min(1, Math.max(0, node.coverage ?? 0));
+    const glowBase = outer ? 0.2 + prominence * 0.22 : 0.3 + prominence * 0.16;
+    const glow = halo(surface.rim, glowBase);
+    glow.material.uniforms.opacity.value = 0;
+    glow.scale.setScalar(outer ? 3.4 + prominence * 0.55 : 3);
+    const hit = new THREE.Mesh(
+      new THREE.SphereGeometry(outer ? 1.7 : 1.22, 8, 6),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    group.add(body, glow, hit);
+    let ring = null;
+    if (ringed.has(node.id)) {
+      ring = planetRing(node, textures);
+      ring.scale.setScalar(1);
+      group.add(ring);
+    }
+    const visual = {
+      group, body, material, kind: 'planet', ring,
+      halos: [{ mesh: glow, base: glowBase }],
+      glows: [{ mesh: glow, base: glowBase }],
+      spin: (seedFor('rot/' + node.id) * 0.5 + 0.12) * (outer ? 1.4 : 1)
+    };
+    planets.push(visual);
+    node.visual = visual;
     group.scale.setScalar(node.size);
     return group;
+  }
+
+  function plan(nodes) {
+    planets.length = 0;
+    ringed = new Set();
+    const inner = nodes.filter(node => node.layer === 'inner')
+      .sort((a, b) => seedFor('ring/' + a.id) - seedFor('ring/' + b.id));
+    inner.slice(0, Math.min(inner.length, 2)).forEach(node => ringed.add(node.id));
   }
 
   function dispose() {
@@ -285,5 +497,35 @@ export function createUniverseVisuals(graph, textures) {
     disposeUniverseTextures(textures);
   }
 
-  return { star, dispose };
+  return {
+    star,
+    plan,
+    dispose,
+    reveal: value => orbits.reveal(value),
+    highlight: value => orbits.highlight(value),
+    resize: ratio => {
+      orbits.resize(ratio);
+      backdrop.resize(ratio);
+    },
+    update(dt, camera, coreNode) {
+      clock += dt;
+      orbits.update(dt);
+      backdrop.update(dt, camera);
+      if (coreNode && Number.isFinite(coreNode.x)) sunPosition.set(coreNode.x, coreNode.y, coreNode.z);
+      for (const giant of giants) {
+        giant.userData.body.rotation.y += dt * 0.02;
+        giant.userData.glow.quaternion.copy(camera.quaternion);
+      }
+      for (const visual of planets) {
+        visual.body.rotation.y += visual.spin * dt;
+        for (const item of visual.halos) item.mesh.quaternion.copy(camera.quaternion);
+        for (const item of visual.coronas || []) {
+          item.mesh.quaternion.copy(camera.quaternion);
+          item.mesh.material.uniforms.spin.value += dt * 0.025;
+        }
+        if (visual.kind === 'sun') visual.material.uniforms.time.value = clock;
+      }
+      if (!camera) return;
+    }
+  };
 }

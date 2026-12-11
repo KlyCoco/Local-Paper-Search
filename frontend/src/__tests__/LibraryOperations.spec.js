@@ -79,25 +79,43 @@ describe('library operations', () => {
     wrapper.unmount();
   });
 
-  it('keeps successful RSS items and the original timestamp on a 503 refresh', async () => {
+  it('keeps successful RSS items and the original timestamp when every feed fails', async () => {
     const stamp = '2026-12-09T06:09:43.409Z';
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(json({
-        updated_at: stamp,
-        items: [{ title: '检索方法', url: 'https://example.org/indexing', source: '研究通讯',
-          published_at: null, matched_keywords: ['倒排索引'], related_papers: [] }]
-      }))
-      .mockResolvedValueOnce(json({ error: { code: 'feed_unavailable', message: '订阅源连接失败' } }, 503));
+    const article = {
+      title: '检索方法', url: 'https://example.org/indexing', source: '研究通讯', channel: '信息检索',
+      published_at: null, authors: [], categories: [], abstract: '', matched_keywords: ['倒排索引'], related_papers: []
+    };
+    const payload = {
+      updated_at: stamp, mode: 'personalized', items: [{ ...article, relevance: 0.31, reason: '命中研究兴趣' }],
+      latest_items: [article], favorites: [{ ...article, relevance: null }], fetched_count: 1, candidate_count: 1,
+      feed_counts: { 'https://example.org/feed': 1 }, feeds: [],
+      feed_summary: { platforms: 1, channels: 1, enabled_channels: 1 }, last_fetch: null
+    };
+    const fetch = vi.fn(async (url) => {
+      if (url.endsWith('/recommendations/settings')) {
+        return json({ interests: [], feeds: [], automatic_interests: [], local_paper_count: 1 });
+      }
+      if (url.endsWith('/recommendations/fetch')) {
+        return json({
+          status: 'failed', attempted_at: '2026-12-09T06:10:00.000Z', updated_at: stamp, new_count: 0,
+          candidate_count: 1, feed_total: 1, feed_ok: 0, feed_failed: 1, from_cache: true,
+          error: '订阅源连接失败', feeds: [{ url: 'https://example.org/feed', channel: '信息检索', ok: false,
+            count: 0, error: '订阅源连接失败' }]
+        });
+      }
+      return json(payload);
+    });
     vi.stubGlobal('fetch', fetch);
     const wrapper = mountView(RecommendationsView);
     await flushPromises();
-    await wrapper.get('button').trigger('click');
+    await wrapper.get('[data-test=rss-refresh]').trigger('click');
     await flushPromises();
 
-    expect(fetch).toHaveBeenLastCalledWith('/api/v1/recommendations/refresh', expect.objectContaining({ method: 'POST' }));
+    expect(fetch).toHaveBeenCalledWith('/api/v1/recommendations/fetch', expect.objectContaining({ method: 'POST' }));
     expect(wrapper.get('[role=alert]').text()).toContain('订阅源连接失败');
     expect(wrapper.get('[data-test=rss-updated] time').attributes('datetime')).toBe(stamp);
-    expect(wrapper.get('article').text()).toContain('倒排索引');
+    expect(wrapper.get('[data-test=rss-network]').text()).toContain('刷新失败');
+    expect(wrapper.get('.rc-list').text()).toContain('倒排索引');
     wrapper.unmount();
   });
 });
