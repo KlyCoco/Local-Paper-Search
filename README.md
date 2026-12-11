@@ -62,3 +62,5 @@ npm.cmd --prefix frontend run dev
 后端使用 Python、FastAPI、SQLite、jieba 和 PyMuPDF；前端使用 Vue 3、Vite、ECharts、Three.js 和 3d-force-graph。接口、文献解析和索引代码位于 [backend](backend/)，页面、图表与交互位于 [frontend](frontend/)。开发时可参考[接口文档](docs/api.md)和[协作约定](CONTRIBUTING.md)。
 
 项目贡献者有权授权的原创代码与文档采用 [MIT 许可证](LICENSE)。第三方库、字体、地图、纹理及导入的论文各自适用其授权；项目 MIT 许可不授予这些内容的额外权利。PyMuPDF 提供 AGPL 与商业许可选项，分发含该组件的应用前请核对适用条款。[PyMuPDF 授权说明](https://artifex.com/licensing)
+
+地图词云仅用于课程实训的可视化演示，部分坐标参考 GeoJSON.cn / DataV GeoAtlas，相关素材的再分发授权及地图审核状态尚未确认，不纳入本项目 MIT 授权范围；详见[素材与许可说明](docs/open-source-review.md)。
