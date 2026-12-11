@@ -38,3 +38,38 @@
 - 启动完整服务，在浏览器验证空库最新订阅、真实文献导入和手动刷新，核对推荐理由、相关度和原文链接，断开后端外网访问后核对 SQLite 缓存和时间。
 - 在真实前后端中导入文件、切换 RSS 并返回、刷新网页及重启前后端。核对文件状态、失败记录、版本快照和最新版本搜索命中。复现脚本为 `backend/tests/library_state_browser.py`，运行前先构建前端。
 - 性能实验采用同一模拟库、同一组查询、相同筛选条件。逐篇扫描与倒排检索须返回相同编号集合。统计页表格列出查询、命中数、结果是否一致、两种耗时和加速比；索引构建耗时单列。
+
+
+---
+
+## 最终实际分工（2026-12-11）
+
+本节为课程实训结束后的实际分工记录。上文保留项目启动时的设计与任务约定，不以后期分工覆盖原始计划。以下以最终抽样验收所使用的代码版本 `0bd2338`、验收报告提交 `76b680f` 及其可达提交历史为主要依据，结合开发过程中的协作记录整理。
+
+为便于开源后的贡献识别，使用 GitHub 账号标识成员，不新增姓名、学号或联系方式。
+
+| 成员 | 主要负责方向 |
+| --- | --- |
+| [KlyCoco](https://github.com/KlyCoco) | 文献检索、关联算法及交互、检索性能实验、阅读定位与跨模块修复 |
+| [3114159027h-a11y](https://github.com/3114159027h-a11y) | 文献库管理、元数据与学术推荐、统计分析、三维知识宇宙、模拟数据生成及整体界面设计与重构 |
+| 双方 | 需求与接口设计、模块集成、测试验证、功能调整及项目交付 |
+
+### 按最终功能划分
+
+| 功能模块 | 主要负责人及实际贡献 | 代表性代码或提交 |
+| --- | --- | --- |
+| 倒排索引与多级检索 | KlyCoco：构建哈希表与有序单链表倒排索引，实现多词项求交、多条件筛选、精确与模糊检索、加权 TF-IDF 排序、命中片段及全量 CSV 导出；后期增加中英文术语扩展、虚词过滤及索引快照复用。3114159027h-a11y：将检索接口接入正式文献库，并完善检索所使用的元数据与关键词来源。 | `services/index.py`、`search.py`、`terms.py`、`index_state.py`、`snippets.py`；[b244e79](https://github.com/KlyCoco/Local-Paper-Search/commit/b244e79)、[9181903](https://github.com/KlyCoco/Local-Paper-Search/commit/9181903)、[b122556](https://github.com/KlyCoco/Local-Paper-Search/commit/b122556)、[6cf99a1](https://github.com/KlyCoco/Local-Paper-Search/commit/6cf99a1) |
+| 文献关联与阅读定位 | KlyCoco：实现基于共同关键词的带权文献关联算法、关联图组件与边权展示，完成检索结果高亮、命中页定位、阅读器交互优化，以及跨行文本、扫描文献检索和标签单复数匹配修复。3114159027h-a11y：参与文献详情与原文阅读功能的早期实现及整体界面集成。 | `services/related.py`、`snippets.py`、`RelatedPapers.vue`、`PaperReader.vue`；[b24424a](https://github.com/KlyCoco/Local-Paper-Search/commit/b24424a)、[c327330](https://github.com/KlyCoco/Local-Paper-Search/commit/c327330)、[a5f980e](https://github.com/KlyCoco/Local-Paper-Search/commit/a5f980e)、[3afe0b6](https://github.com/KlyCoco/Local-Paper-Search/commit/3afe0b6)、[1bebd3f](https://github.com/KlyCoco/Local-Paper-Search/commit/1bebd3f) |
+| 文献管理与数据持久化 | 3114159027h-a11y：主要负责 SQLite 文献库、目录绑定与同步、多格式文献导入、元数据提取与补全、去重、版本管理、回收与恢复等基础业务。KlyCoco：参与后续跨模块修复，完善原件保护、跨目录识别、逐行重导、失败保护、批量操作、标签统一及阅读预览。 | `database.py`、`services/importer.py`、`extraction.py`、`lifecycle.py`、`pdf_metadata.py`、`metadata_backfill.py`；[3797b50](https://github.com/KlyCoco/Local-Paper-Search/commit/3797b50)、[700ca5f](https://github.com/KlyCoco/Local-Paper-Search/commit/700ca5f)、[48a91ce](https://github.com/KlyCoco/Local-Paper-Search/commit/48a91ce)、[6822362](https://github.com/KlyCoco/Local-Paper-Search/commit/6822362)、[dab45b1](https://github.com/KlyCoco/Local-Paper-Search/commit/dab45b1) |
+| RSS 学术推荐 | 3114159027h-a11y：主要负责 RSS/Atom 订阅、内容获取与缓存、研究兴趣提取、基于 TF-IDF 与余弦相似度的推荐、推荐依据解释、订阅管理及后期 RSS 页面重构。双方共同参与 arXiv 下载入库等集成工作。 | `services/rss.py`、`recommendations.py`、`arxiv.py`、`RecommendationsView.vue`；[9b76bc0](https://github.com/KlyCoco/Local-Paper-Search/commit/9b76bc0)、[3e471c0](https://github.com/KlyCoco/Local-Paper-Search/commit/3e471c0)、[dab45b1](https://github.com/KlyCoco/Local-Paper-Search/commit/dab45b1) |
+| 馆藏统计与三维知识宇宙 | 3114159027h-a11y：主要负责多维馆藏统计、关键词共现网络、研究趋势、馆藏质量与主题关联分析、Excel 可视化报告，以及三维知识宇宙的后端图数据、空间布局、场景渲染与交互。KlyCoco：负责地图热点词云的排布优化、岛屿及南海附图、检索性能图表优化，并参与统计关键词与标签一致性修复。 | `api/stats.py`、`services/stats_analysis.py`、`stats_report.py`、`api/knowledge_universe.py`、`KnowledgeUniverse/`、`KeywordCloud.vue`；[42fad07](https://github.com/KlyCoco/Local-Paper-Search/commit/42fad07)、[7a2f2a2](https://github.com/KlyCoco/Local-Paper-Search/commit/7a2f2a2)、[8637a91](https://github.com/KlyCoco/Local-Paper-Search/commit/8637a91)、[c768fb5](https://github.com/KlyCoco/Local-Paper-Search/commit/c768fb5)、[86c9afd](https://github.com/KlyCoco/Local-Paper-Search/commit/86c9afd) |
+| 模拟数据与检索性能实验 | 3114159027h-a11y：编写可复现的模拟文献生成脚本，提供 30、300、10000 条数据集，参与 SQLite 联调、性能测量脚本补充及统计页接入。KlyCoco：主要负责顺序扫描与倒排索引的对比算法、性能接口、同库同查询的结果一致性验证、性能表及独立演示工作台，并完成最终抽样验收报告。 | `backend/scripts/generate_mock_data.py`、`services/benchmark.py`、`api/benchmarks.py`、`SearchBenchmarkTable.vue`、`SearchPlayground.vue`；[a242a60](https://github.com/KlyCoco/Local-Paper-Search/commit/a242a60)、[20ea0fa](https://github.com/KlyCoco/Local-Paper-Search/commit/20ea0fa)、[032abfe](https://github.com/KlyCoco/Local-Paper-Search/commit/032abfe)、[3b44bf8](https://github.com/KlyCoco/Local-Paper-Search/commit/3b44bf8)、[65ee5b9](https://github.com/KlyCoco/Local-Paper-Search/commit/65ee5b9)、[87adc9d](https://github.com/KlyCoco/Local-Paper-Search/commit/87adc9d)、[76b680f](https://github.com/KlyCoco/Local-Paper-Search/commit/76b680f) |
+| 前端界面与交互 | 初期按模块并行实现：KlyCoco 负责检索页、高级筛选、分页、高亮、导出、关联图和性能展示；3114159027h-a11y 负责文献管理、详情、推荐与统计页，并完成前端整体接入。后期由 3114159027h-a11y 主要承担产品化界面重构、全局视觉与文字层级统一；KlyCoco 继续负责检索相关交互、阅读器、关联图、词云、性能图表及导航图标的局部调整。 | `frontend/src/views/`、`frontend/src/components/`、`frontend/src/styles/`；[98472be](https://github.com/KlyCoco/Local-Paper-Search/commit/98472be)、[43c75d8](https://github.com/KlyCoco/Local-Paper-Search/commit/43c75d8)、[dfb8b74](https://github.com/KlyCoco/Local-Paper-Search/commit/dfb8b74)、[536b33a](https://github.com/KlyCoco/Local-Paper-Search/commit/536b33a)、[0bd2338](https://github.com/KlyCoco/Local-Paper-Search/commit/0bd2338) |
+
+### 共同开发与验收
+
+双方共同完成需求讨论、接口约定、分支开发、模块联调、跨模块修复及成果融合。开发过程中使用 GitHub 进行版本管理，采用独立分支及 Git Worktree 等方式支持并行开发，并使用 AI 辅助编程工具开展方案设计、实现、审查及测试。共同署名的集成提交 [3e471c0](https://github.com/KlyCoco/Local-Paper-Search/commit/3e471c0) 涉及文献管理、元数据、RSS 等多个模块，不将其全部改动归于提交者个人。
+
+最终抽样验收覆盖文献导入换版、命中页预览、组合筛选、分页、CSV 导出、删除后的检索更新，以及万条文献性能对比。四组查询的命中文献编号集合完全一致，三组有命中的查询加速约 2.00–5.07 倍；既有脚本异常及未覆盖范围见[最终抽样验收报告](acceptance-2026-12-11.md)。
+
+本节描述的是成员实际承担的模块职责及代表性贡献，并非逐行代码作者认定。提交人、AI 辅助生成、合并操作者与具体设计贡献不能简单等同；未单独提交或经共同集成的工作不宜仅按提交次数、代码行数或最终文件修改者划分。
