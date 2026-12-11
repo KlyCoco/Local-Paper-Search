@@ -7,8 +7,7 @@ body { margin: 0; background: var(--ps-bg); }
 }
 .library-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ps-text); font-weight: 700; text-decoration: none; }
 .library-brand__mark {
-  display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--ps-radius-sm);
-  background: var(--ps-emphasis); color: white; font-size: 16px;
+  display: block; width: 32px; height: 32px; flex-shrink: 0;
 }
 .library-nav { display: flex; flex-wrap: wrap; gap: 4px; }
 .library-nav a, .library-back {

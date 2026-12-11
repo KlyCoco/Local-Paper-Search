@@ -1,9 +1,13 @@
+<script setup>
+const brandMarkUrl = `${import.meta.env.BASE_URL}brand-mark.svg`;
+</script>
+
 <template>
   <div class="library-app ps-scope">
     <header class="library-header">
       <div class="library-header__inner">
         <RouterLink class="library-brand" :to="{ name: 'search' }">
-          <span class="library-brand__mark" aria-hidden="true">文</span>
+          <img class="library-brand__mark" :src="brandMarkUrl" alt="" width="32" height="32" aria-hidden="true">
           本地文献库
         </RouterLink>
         <nav class="library-nav" aria-label="主导航">
