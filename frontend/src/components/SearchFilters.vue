@@ -230,7 +230,7 @@ function handleSubmit() {
 
 .ps-input:focus {
   border-color: var(--ps-primary);
-  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+  box-shadow: var(--ps-focus-shadow);
 }
 
 .ps-input.is-warning {
@@ -250,7 +250,7 @@ function handleSubmit() {
   border: none;
   background: transparent;
   padding: 8px 12px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--ps-text-secondary);
   cursor: pointer;

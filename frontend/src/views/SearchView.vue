@@ -461,15 +461,16 @@ defineExpose({
 
 .ps-search-view__title {
   margin: 0;
-  font-size: 22px;
+  font-size: 28px;
+  line-height: 1.25;
   font-weight: 700;
   color: var(--ps-text);
 }
 
 .ps-search-view__subtitle {
   margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--ps-text-secondary);
+  font-size: 14px;
+  color: var(--ps-text-body);
 }
 
 .ps-search-view__error-msg {
@@ -562,12 +563,12 @@ defineExpose({
 
 .ps-search-view__export-notice {
   font-size: 12px;
-  color: var(--ps-success);
+  color: var(--ps-success-ink);
 }
 
 .ps-search-view__count {
   font-size: 13px;
-  color: var(--ps-text-secondary);
+  color: var(--ps-text-body);
 }
 
 .ps-result-list {

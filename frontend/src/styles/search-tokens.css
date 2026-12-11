@@ -6,27 +6,31 @@
   --ps-font-sans: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
   --ps-font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 
-  --ps-bg: #f6f8fb;
+  --ps-bg: #f5f7fb;
   --ps-surface: #ffffff;
   --ps-surface-subtle: #f1f5f9;
-  --ps-border: #dbe3ee;
-  --ps-border-strong: #b9c7da;
+  --ps-border: #e2e8f0;
+  --ps-border-strong: #cbd5e1;
 
-  --ps-text: #14213d;
-  --ps-text-secondary: #475569;
-  --ps-text-muted: #64748b;
+  --ps-text: #0f172a;
+  --ps-text-body: #475569;
+  --ps-text-secondary: #64748b;
+  --ps-text-muted: var(--ps-text-secondary);
+  --ps-emphasis: #121b32;
 
-  --ps-primary: #1d4ed8;
-  --ps-primary-hover: #1e40af;
-  --ps-primary-soft: #eff6ff;
-  --ps-primary-border: #bfdbfe;
+  --ps-primary: #4f46e5;
+  --ps-primary-hover: #4338ca;
+  --ps-primary-soft: #eef2ff;
+  --ps-primary-border: #c7d2fe;
+  --ps-focus-shadow: 0 0 0 3px rgb(79 70 229 / 12%);
 
   --ps-mark-bg: #fef08a;
   --ps-mark-text: #713f12;
 
-  --ps-success: #15803d;
-  --ps-success-soft: #f0fdf4;
-  --ps-success-border: #bbf7d0;
+  --ps-success: #0d9488;
+  --ps-success-ink: #0f766e;
+  --ps-success-soft: #f0fdfa;
+  --ps-success-border: #99f6e4;
 
   --ps-warning: #b45309;
   --ps-warning-soft: #fffbeb;
@@ -138,7 +142,7 @@
 .ps-badge--success {
   background: var(--ps-success-soft);
   border-color: var(--ps-success-border);
-  color: var(--ps-success);
+  color: var(--ps-success-ink);
 }
 
 .ps-badge--warning {
@@ -184,7 +188,7 @@
 .ps-card {
   background: var(--ps-surface);
   border: 1px solid var(--ps-border);
-  border-radius: var(--ps-radius-md);
+  border-radius: var(--ps-radius-lg);
   box-shadow: var(--ps-shadow-sm);
 }
 
