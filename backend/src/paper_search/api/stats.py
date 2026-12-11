@@ -2,10 +2,16 @@ import csv
 import io
 from collections import Counter, defaultdict
 from itertools import combinations
+from urllib.parse import quote
 
 from fastapi import APIRouter, Response
 
 from paper_search.database import Database
+from paper_search.services.stats_analysis import (
+    collection_insights,
+    metadata_quality,
+    theme_associations,
+)
 
 
 def keyword_network(paper_keywords: list[set[str]], hot_keywords: list[dict]) -> dict:
@@ -47,37 +53,53 @@ def create_stats_router(database: Database) -> APIRouter:
     router = APIRouter()
 
     def snapshot(include_network: bool = False) -> dict:
-        metadata = database.stats_metadata()
+        documents = database.stats_documents()
+        total = len(documents)
         spellings, sources = defaultdict(Counter), defaultdict(Counter)
-        for _, _, _, _, origin, terms in metadata:
-            for key, label in terms.items():
+        for document in documents:
+            for key, label in document["terms"].items():
                 spellings[key][label.strip()] += 1
-                sources[key][origin] += 1
+                sources[key][document["keyword_origin"]] += 1
         labels = {key: min(counts, key=lambda label: (-counts[label], label))
                   for key, counts in spellings.items()}
-        paper_keywords = [{labels[key] for key in terms} for *_, terms in metadata]
+        paper_keywords = [{labels[key] for key in document["terms"]} for document in documents]
         hot_keywords = sorted([
             {"keyword": label, "count": sum(sources[key].values())}
             for key, label in labels.items()
         ], key=lambda row: (-row["count"], row["keyword"]))
-        authors = Counter(author for _, names, *_ in metadata for author in names)
-        years = Counter(year for year, *_ in metadata if year is not None)
-        types = Counter(kind for _, _, kind, *_ in metadata)
+        authors = Counter(author for document in documents for author in document["authors"])
+        years = Counter(document["year"] for document in documents if document["year"] is not None)
+        types = Counter(document["file_type"] for document in documents)
+        quality = metadata_quality(documents)
         result = {
-            "total": len(metadata),
+            "total": total,
             "file_types": [{"type": kind, "count": count} for kind, count in sorted(types.items())],
             "hot_keywords": hot_keywords,
             "authors": [{"author": label, "count": count}
                         for label, count in sorted(authors.items(), key=lambda item: (-item[1], item[0]))],
             "yearly": [{"year": year, "count": count} for year, count in sorted(years.items())],
+            "year_coverage": {
+                "known": sum(years.values()),
+                "unknown": total - sum(years.values()),
+                "total": total,
+            },
+            "metadata_quality": quality,
         }
         if include_network:
-            intake_years = Counter(int(year) for _, _, _, year, *_ in metadata if year is not None)
+            intake_years = Counter(int(document["intake_year"]) for document in documents
+                                   if document["intake_year"] is not None)
+            network = keyword_network(paper_keywords, hot_keywords)
+            associations = theme_associations(documents, paper_keywords, network["links"])
             result["keyword_sources"] = {label: dict(sources[key]) for key, label in labels.items()}
-            result["intake_yearly"] = [{"year": year, "count": count} for year, count in sorted(intake_years.items())]
-            result["keyword_network"] = keyword_network(paper_keywords, hot_keywords)
+            result["intake_yearly"] = [{"year": year, "count": count}
+                                       for year, count in sorted(intake_years.items())]
+            result["keyword_network"] = network
+            result["theme_associations"] = associations
+            result["insights"] = collection_insights(total, hot_keywords, quality, associations)
             result["topic_trend"] = topic_trend(years, [
-                (year, words) for (year, *_), words in zip(metadata, paper_keywords) if year is not None
+                (document["year"], words)
+                for document, words in zip(documents, paper_keywords)
+                if document["year"] is not None
             ])
         return result
 
@@ -95,5 +117,19 @@ def create_stats_router(database: Database) -> APIRouter:
             writer.writerows((metric, row[field], row["count"]) for row in statistics[metric])
         return Response(output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="stats.csv"'})
+
+    @router.get("/stats/report.xlsx")
+    def export_report():
+        from paper_search.services.stats_report import build_stats_report
+
+        content = build_stats_report(snapshot(include_network=True))
+        return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={
+                            "Content-Disposition": (
+                                'attachment; filename="stats-analysis-report.xlsx"; '
+                                f"filename*=UTF-8''{quote('馆藏分析报告.xlsx')}"
+                            ),
+                            "Cache-Control": "no-store",
+                        })
 
     return router

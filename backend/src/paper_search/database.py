@@ -956,16 +956,37 @@ class Database:
         with self.connect() as connection:
             return self._search_records(connection)
 
-    def stats_metadata(self):
+    def stats_documents(self) -> list[dict]:
+        """Active papers with the fields used by the collection statistics report."""
         with self.connect() as connection:
-            rows = connection.execute(f"SELECT p.*, {KEYWORD_PAGE} AS first_page, "
-                                      "(SELECT strftime('%Y', v.created_at) FROM versions v "
-                                      "WHERE v.paper_id = p.paper_id ORDER BY v.version LIMIT 1) AS intake_year FROM papers p "
-                                      "WHERE p.deleted_at IS NULL").fetchall()
-        return [(row["year"], {author for author in json.loads(row["authors"]) or [] if not missing_metadata(author)},
-                 paper_file_type(row["source_name"]), row["intake_year"],
-                 *statistics_keywords(row["keywords"], row["metadata_sources"], row["first_page"]))
-                for row in rows]
+            rows = connection.execute(
+                f"SELECT p.paper_id, p.title, p.authors, p.year, p.keywords, p.abstract, "
+                f"p.source_name, p.metadata_sources, {KEYWORD_PAGE} AS first_page, "
+                "(SELECT strftime('%Y', v.created_at) FROM versions v "
+                "WHERE v.paper_id = p.paper_id ORDER BY v.version LIMIT 1) AS intake_year "
+                "FROM papers p WHERE p.deleted_at IS NULL ORDER BY p.paper_id DESC"
+            ).fetchall()
+        documents = []
+        for row in rows:
+            origin, terms = statistics_keywords(row["keywords"], row["metadata_sources"], row["first_page"])
+            documents.append({
+                "paper_id": row["paper_id"],
+                "title": row["title"],
+                "authors": [author for author in json.loads(row["authors"]) or []
+                            if not missing_metadata(author)],
+                "year": row["year"],
+                "file_type": paper_file_type(row["source_name"]),
+                "intake_year": row["intake_year"],
+                "abstract": row["abstract"],
+                "keyword_origin": origin,
+                "terms": terms,
+            })
+        return documents
+
+    def stats_metadata(self):
+        return [(document["year"], set(document["authors"]), document["file_type"],
+                 document["intake_year"], document["keyword_origin"], document["terms"])
+                for document in self.stats_documents()]
 
     def keyword_papers(self):
         """Paper identity plus the keyword terms shared with the statistical analysis."""

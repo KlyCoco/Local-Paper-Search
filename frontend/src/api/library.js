@@ -120,6 +120,20 @@ export async function downloadStats() {
   return filename;
 }
 
+export async function downloadStatsReport() {
+  const response = await fetch(resolveApiUrl('/stats/report.xlsx'), {
+    headers: { Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+  });
+  if (!response.ok) throw await parseResponseError(response);
+
+  const filename = parseContentDispositionFilename(
+    response.headers.get('content-disposition'),
+    '馆藏分析报告.xlsx'
+  );
+  await saveDownload(response, filename);
+  return filename;
+}
+
 export async function downloadArxivPdf(identifier) {
   const response = await fetch(resolveApiUrl('/arxiv/download'), {
     method: 'POST', headers: { Accept: 'application/pdf', 'Content-Type': 'application/json' },
