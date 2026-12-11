@@ -1,105 +1,64 @@
 # Local-Paper-Search
 
-Local-Paper-Search 是一个本地文献检索项目，目标是帮助用户从自己的文献库中查找资料。
+Local-Paper-Search 是一个在自己电脑上运行的中英文文献库。把论文和课件导入后，可以按词、作者或年份检索，打开命中页，也可以沿着共同关键词发现相关文献。项目源于大学本科数据结构课程综合实训（实践周），由两位成员合作开发。
 
-## 当前状态
+## 从一篇文献开始
 
-后端提供目录绑定与同步、逐项导入、SQLite 文献库、历史版本及分页预览、元数据编辑、回收与恢复、检索、统计及 RSS 推荐。启动后的交互式接口文档位于 `http://127.0.0.1:8000/docs`。
+1. 在「文献管理」中上传文件，或在「目录与工具」绑定本机目录、选择原件导入。支持 TXT、CSV、Markdown、PDF、DOCX、DOC、PPTX 和 PPT。可编辑标题、作者、年份、关键词和摘要；自动提取结果取决于文件内容与版式。
+2. 打开「文献检索」。知道具体术语时用精准检索，只记得部分描述时用模糊检索。例如，用“图神经网络”可召回索引中命中已收录英文别名的文献。可叠加作者、关键词和年份范围，查看命中片段，并将全部匹配导出为 CSV。
+3. 从结果进入详情。PDF 命中可定位到页，幻灯片按张定位，结构化记录按记录号定位。更新同一原件后可查看版本历史，默认检索使用当前有效版本。绑定目录中的原件会参与同步与回收操作，初次试用建议选几份文件副本。
+4. 在「统计分析」查看热点词、作者发文量、年度分布和关键词共现，或导出 CSV、Excel 统计报告。切换「知识宇宙」即可在三维场景里搜索关键词、查看邻居并回到对应文献。文献详情图的节点代表论文，知识宇宙的节点代表关键词。
+5. 在「RSS 推荐」配置订阅源、刷新学术动态。空库可浏览最新条目；有馆藏后可查看基于关键词和文本相关性的推荐理由。刷新订阅、下载外部论文和在线元数据补全需要网络；启用 Crossref 或 OpenAlex 查询时会向相应服务发送标题或 DOI。
 
-实测结果和复现命令见 [最终回归与交付验收](docs/stage-6-acceptance.md)、[第一阶段导入验收](docs/stage-1-import.md) 和 [第二阶段版本管理验收](docs/stage-2-versions.md)。
+## 安装与启动
 
-## Windows 双击启动
+以下命令适用于 Windows PowerShell。准备 Git、Python 3.12 或 3.13、Node.js 22 或 24（含 npm）。项目以源码形式提供。首次安装需要网络；下方 pip 命令会在本机虚拟环境中安装 PyMuPDF 等后端依赖。SQLite 随 Python 提供。
 
-第二阶段本机交付包为 `dist/Local-Paper-Search-Stage2.exe`。双击后会在本机启动服务并打开默认浏览器，关闭启动窗口即可退出。源码模式使用根目录 `start_dev.bat`，浏览器入口为 `http://127.0.0.1:5173`。[第二阶段验收](docs/stage-two-acceptance.md)
-
-从项目的 `dist/` 启动时会沿用已有的 `data/library/library.sqlite3`。如果把可执行文件单独放到其他位置，默认使用 `%LOCALAPPDATA%/Local-Paper-Search/library/library.sqlite3`。Office 转换需要本机 LibreOffice，扫描 PDF 的 OCR 需要打包环境已经安装 OCR 依赖。若数据目录已有 `rss-feeds.json`，启动器会将其用作订阅配置。
-
-在已经配置好项目 `.venv` 的 Windows 环境中重新打包，可执行以下命令。复用已构建的 `frontend/dist` 时加 `-ReuseFrontendBuild`。
-
-```powershell
-& .\backend\scripts\build_windows.ps1
-```
-
-## 启动后端
-
-在仓库根目录运行以下 PowerShell 命令。需要 Python 3.12 或更新版本。
-
-```powershell
-python -m venv .venv
-$libraryPython = '.\.venv\Scripts\python.exe'
-& $libraryPython -m pip install -r backend/requirements.txt
-& $libraryPython -m uvicorn paper_search.main:app --app-dir backend/src --host 127.0.0.1 --port 8000
-```
-
-默认数据库为 `data/library/library.sqlite3`。要使用临时库，在启动服务和运行下方绑定命令的终端中都设置 `PAPER_SEARCH_DB` 为同一个 SQLite 文件的绝对路径。`data/generated/papers_10000.json` 供独立性能测试使用。
-
-- DOCX 和 PPTX 由 `requirements.txt` 中的 Python 库直接解析。DOCX 使用固定分页的文本预览，PPTX 每张幻灯片对应一页文本预览。
-- DOC 和旧版 PPT 需要 [LibreOffice](https://www.libreoffice.org/download/)，导入时由后端无界面运行。在安装 Python 依赖后，运行 `& .\backend\scripts\setup_office.ps1` 检测，或加 `-Install` 通过 WinGet 安装 The Document Foundation 发布的 LibreOffice。
-- 若系统安装需要管理员权限，可从官网下载安装包，再运行 `& .\backend\scripts\setup_office.ps1 -Install -MsiPath '<path-to>\LibreOffice.msi'`。脚本验证发布者签名，将文件解包到当前用户的 `%LOCALAPPDATA%\Programs\LibreOffice`。
-- 后端会检查 `PATH`、Windows 默认目录和应用注册路径。自定义安装可在启动后端的终端设置 `$env:PAPER_SEARCH_SOFFICE = '<LibreOffice-install-dir>\program\soffice.exe'`，也可使用同目录的 `soffice.com`。LibreOffice 安装在项目之外。
-- 启用扫描 PDF 的中英文 OCR 时，执行 `& $libraryPython -m pip install -r backend/requirements-ocr.txt` 后重启服务。
-- RSS 推荐默认使用 arXiv 学术订阅源。若要自定义订阅，将 `PAPER_SEARCH_RSS_FEEDS` 设为 UTF-8 订阅配置 JSON 的路径。[RSS 配置及第三阶段验收](docs/stage-3-rss.md)
-
-## 启动前端
-
-先启动上面的 FastAPI 服务。另开 PowerShell 终端，在仓库根目录运行。推荐使用 Node.js 22。
-
-```powershell
-Set-Location frontend
-npm.cmd ci
-npm.cmd run dev
-```
-
-打开 [本地文献库](http://127.0.0.1:5173)。搜索入口为 `/search`，文献管理和回收站分别为 `/library` 和 `/trash`，统计和 RSS 推荐分别为 `/stats` 和 `/recommendations`。Vite 默认将 `/api/v1` 转发到 `http://127.0.0.1:8000`。使用其他后端端口时，在启动 Vite 前设置 `PAPER_SEARCH_BACKEND`。
-
-在 `frontend` 目录运行以下命令验证测试、构建和本地生产预览。Vite 会将构建结果输出到 `frontend/dist`。
-
-```powershell
-npm.cmd test
-npm.cmd run build
-npm.cmd run preview
-```
-
-部署时将 `/api/v1` 转发给 FastAPI，将其余应用路径回退到 `index.html`，以支持直接访问文献详情及刷新页面。
-
-## 最小导入示例
-
-服务运行时，在另一个 PowerShell 终端从仓库根目录执行以下命令。桌面环境也可以调用 `POST /api/v1/folders/select` 打开文件夹选择器，用返回的 `folder_id` 代替命令行绑定结果。
-
-```powershell
-$libraryPython = '.\.venv\Scripts\python.exe'
-$env:PYTHONPATH = 'backend/src'
-$sampleDir = Join-Path (Get-Location) 'data/import-demo'
-New-Item -ItemType Directory -Force -Path $sampleDir | Out-Null
-Set-Content -LiteralPath (Join-Path $sampleDir 'sample.txt') -Value 'Local paper search example.' -Encoding utf8
-$binding = & $libraryPython -m paper_search bind-folder $sampleDir | ConvertFrom-Json
-$base = 'http://127.0.0.1:8000/api/v1'
-$body = @{ folder_id = $binding.folder_id; relative_paths = @('sample.txt') } | ConvertTo-Json
-$batch = Invoke-RestMethod "$base/papers/import" -Method Post -ContentType 'application/json' -Body $body
-$batch.items
-$paperId = $batch.items[0].paper_id
-Invoke-RestMethod "$base/papers"
-Invoke-RestMethod "$base/papers/$paperId" | ConvertTo-Json -Depth 6
-```
-
-在空库中首次导入返回 `imported` 和 `version: 1`。详情会显示 `text_segments`，示例正文定位为 `preview_page`，页码为 `1`。同一原件再次导入时，内容一致返回 `skipped`，内容变化并解析成功时追加下一版。
-
-## 开发入口
-
-| 位置 | 内容 |
-| --- | --- |
-| [docs/api.md](docs/api.md) | 前后端接口与联调样例 |
-| [docs/requirements.md](docs/requirements.md) | 首版范围与双人分工 |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | 提交信息与协作约定 |
-| [backend/](backend/) | Python 后端，源码包位于 `src/paper_search/` |
-| [frontend/](frontend/) | Vue 前端，`src/` 下分为接口调用、页面、组件 |
-| [data/](data/) | 本机运行数据与文献原件 |
-
-## 获取仓库
-
-这是一个私有仓库。请使用拥有仓库访问权限的 GitHub 账号认证，再运行以下命令：
-
-```bash
+~~~powershell
 git clone https://github.com/KlyCoco/Local-Paper-Search.git
 cd Local-Paper-Search
-```
+python -m venv .venv
+& .\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+npm.cmd --prefix frontend ci
+.\start_dev.bat
+~~~
+
+启动器会打开浏览器。默认前端为 `http://127.0.0.1:5173`，后端接口文档为 `http://127.0.0.1:8000/docs`。关闭启动窗口可停止服务。以后可直接双击项目根目录的 `start_dev.bat`。若提示端口已占用，先检查是否已有项目实例在运行。
+
+需要分开启动时，从仓库根目录打开两个 PowerShell 窗口，各运行一条命令：
+
+~~~powershell
+& .\.venv\Scripts\python.exe -m uvicorn paper_search.main:app --app-dir backend/src --host 127.0.0.1 --port 8000
+~~~
+
+~~~powershell
+npm.cmd --prefix frontend run dev
+~~~
+
+| 配置 | 何时需要 |
+| --- | --- |
+| SQLite | 默认库位于 `data/library/library.sqlite3`。要使用独立库，在启动后端前设置环境变量 `PAPER_SEARCH_DB` 为目标数据库路径。 |
+| LibreOffice | 旧版 DOC、PPT 转换需要本机安装 LibreOffice。可运行 `backend/scripts/setup_office.ps1` 检测；非标准安装路径可通过 `PAPER_SEARCH_SOFFICE` 指向可执行文件。 |
+| 扫描 PDF | 需要识别图像中文字时，在项目虚拟环境安装 `backend/requirements-ocr.txt` 并重启后端。纯文本 PDF 的正文提取可直接使用基础依赖。 |
+| 订阅与元数据 | 自定义订阅配置文件可通过 `PAPER_SEARCH_RSS_FEEDS` 指定。使用 OpenAlex 密钥时通过 `PAPER_SEARCH_OPENALEX_API_KEY` 环境变量提供。 |
+| 自定义端口 | 更改后端端口时，在启动 Vite 前将 `PAPER_SEARCH_BACKEND` 指向实际后端地址。 |
+
+## 检索是怎样工作的
+
+- **倒排索引与多条件检索**。哈希表将词项映射到按文献 ID 排列的单链表。每条倒排记录保存字段词频和出现位置。精准模式从短倒排表开始求交；模糊模式合并候选，再用作者、关键词集合和年份条件筛选。
+- **中英文模糊检索**。中文分词、英文规范化和本地同义词表共同处理缩写、中英术语与部分口语表述。原查询词权重为 1，扩展词为 0.5。跨语言覆盖取决于已收录的术语，检索可离线运行。[术语表](backend/resources/synonyms.json)
+- **改进的 TF-IDF**。字段内使用对数词频 `1 + ln(tf)`，逆文档频率为 `1 + ln((N + 1)/(df + 1))`。标题、关键词、摘要、正文权重依次为 3、3、2、1。系统累加查询词贡献，按总分降序排列，同分按文献 ID 排序。[检索实现](backend/src/paper_search/services/search.py)
+- **索引快照复用**。同一后端进程内，搜索、翻页、导出和关联查询可共享已建索引。SQLite 跟踪馆藏修订号；数据变化后按需重建，发布前再次核对修订号，避免把过期结果交给后续请求。[快照管理](backend/src/paper_search/services/index_state.py)
+- **两类关联图**。文献之间用共同关键词数确定边权；知识宇宙按词计算覆盖篇数、两词共现数和 Jaccard 强度，可探索常一起出现的研究主题。
+
+## 万条文献检索实验
+
+在「统计分析 → 检索性能分析」运行实验即可复测。实验读取仓库自带的 10,000 条模拟记录，对同一查询分别用顺序扫描和倒排索引求候选 ID 集合，每种方法交替测量 7 次，取中位数。建索引单独计时。
+
+一次 Windows 本机验收中，4 组查询的完整 ID 集合全部一致。三组有命中的查询返回 1,665、1,668 和 148 条，倒排检索分别加速约 **5.07、2.20 和 2.00 倍**，一次建索引约 **3.45 秒**。这些数字衡量已准备好数据上的候选检索，页面渲染、网络往返、文献解析和相关性排序耗时均在此口径之外。[完整数据与测试条件](docs/acceptance-2026-12-11.md)
+
+## 项目结构与许可
+
+后端使用 Python、FastAPI、SQLite、jieba 和 PyMuPDF；前端使用 Vue 3、Vite、ECharts、Three.js 和 3d-force-graph。接口、文献解析和索引代码位于 [backend](backend/)，页面、图表与交互位于 [frontend](frontend/)。开发时可参考[接口文档](docs/api.md)和[协作约定](CONTRIBUTING.md)。
+
+项目贡献者有权授权的原创代码与文档采用 [MIT 许可证](LICENSE)。第三方库、字体、地图、纹理及导入的论文各自适用其授权；项目 MIT 许可不授予这些内容的额外权利。PyMuPDF 提供 AGPL 与商业许可选项，分发含该组件的应用前请核对适用条款。[PyMuPDF 授权说明](https://artifex.com/licensing)

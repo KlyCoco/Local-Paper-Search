@@ -1,7 +1,8 @@
 /data/*
+/data/paper/
 !/data/generated/
 /data/generated/*
-!/data/generated/*.json
+!/data/generated/papers_10000.json
 !/data/files/
 /data/files/*
 !/data/files/.gitkeep
@@ -15,3 +16,10 @@ dist/
 .env.*
 !.env.example
 /docs/work/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.log
+*.pem
+*.key

@@ -69,7 +69,7 @@
 | GET /trash | page、page_size | 200，分页返回已回收记录，含 paper_id、title、deleted_at、version_count |
 | POST /trash/{paper_id}/restore | 恢复整篇及历史版本 | 200，恢复后的当前记录；原路径被其他文件占用返回 409 |
 
-**文献列表单项示例**
+**文献列表单项示例**（示例中的 `source_path` 已简写为相对路径，实际值取决于本机原件位置。）
 
 ```json
 {
