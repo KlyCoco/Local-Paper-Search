@@ -86,8 +86,8 @@
 
       <p v-if="report.repetitions" class="ps-benchmark__footnote">每种方法、每条查询测量 {{ report.repetitions }} 次。</p>
       <div v-if="items.length" class="benchmark-charts">
-        <ResearchChart :option="timingChart" label="顺序扫描与倒排检索的中位耗时" />
-        <ResearchChart :option="speedChart" label="逐条查询加速比" />
+        <ResearchChart :option="timingChart" :height="268" label="顺序扫描与倒排检索的中位耗时" />
+        <ResearchChart :option="speedChart" :height="268" label="逐条查询加速比" />
       </div>
       <div class="ps-benchmark__table-wrap">
         <table class="ps-benchmark__table" data-test="benchmark-table">
@@ -163,16 +163,104 @@ const errorState = ref(null);
 
 let activeController = null;
 
+const CHART_COLORS = {
+  scan: '#64748B',
+  index: '#0F766E',
+  speedup: '#4F46E5'
+};
+
+function createYAxis(name) {
+  return {
+    type: 'value',
+    name,
+    nameLocation: 'end',
+    nameGap: 18,
+    nameTextStyle: {
+      color: '#475569',
+      fontSize: 12,
+      fontWeight: 500,
+      align: 'left',
+      padding: [0, 0, 0, -6]
+    },
+    axisLine: { show: false },
+    axisTick: { show: false },
+    axisLabel: { color: '#475569', fontSize: 12 },
+    splitLine: { lineStyle: { color: '#E2E8F0', type: 'dashed' } }
+  };
+}
+
 const items = computed(() => (Array.isArray(report.value?.items) ? report.value.items : []));
 const axes = computed(() => ({
-  tooltip: { trigger: 'axis' }, grid: { left: 46, right: 14, top: 28, bottom: 30 }, legend: {},
-  xAxis: { type: 'category', data: items.value.map((_, i) => `查询 ${i + 1}`) },
+  tooltip: {
+    trigger: 'axis',
+    axisPointer: {
+      type: 'shadow',
+      shadowStyle: { color: 'rgba(148, 163, 184, 0.12)' }
+    },
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E2E8F0',
+    borderWidth: 1,
+    textStyle: { color: '#0F172A', fontSize: 12 }
+  },
+  grid: { left: 14, right: 14, top: 56, bottom: 14, containLabel: true },
+  legend: {
+    top: 6,
+    right: 8,
+    itemWidth: 12,
+    itemHeight: 8,
+    itemGap: 14,
+    icon: 'roundRect',
+    inactiveColor: '#CBD5E1',
+    textStyle: { color: '#334155', fontSize: 12 }
+  },
+  xAxis: {
+    type: 'category',
+    data: items.value.map((_, i) => `查询 ${i + 1}`),
+    axisLine: { lineStyle: { color: '#CBD5E1' } },
+    axisTick: { show: false },
+    axisLabel: { color: '#334155', fontSize: 12, margin: 12 }
+  }
 }));
-const timingChart = computed(() => ({ ...axes.value, yAxis: { type: 'value', name: '毫秒' },
-  series: [{ type: 'bar', name: '顺序扫描', data: items.value.map((row) => row.scan_ms) },
-    { type: 'bar', name: '倒排检索', data: items.value.map((row) => row.index_ms) }] }));
-const speedChart = computed(() => ({ ...axes.value, yAxis: { type: 'value', name: '倍数' },
-  series: [{ type: 'bar', name: '加速比', data: items.value.map((row) => row.speedup) }] }));
+const timingChart = computed(() => ({
+  ...axes.value,
+  color: [CHART_COLORS.scan, CHART_COLORS.index],
+  yAxis: createYAxis('毫秒'),
+  series: [
+    {
+      type: 'bar',
+      name: '顺序扫描',
+      color: CHART_COLORS.scan,
+      itemStyle: { color: CHART_COLORS.scan, borderRadius: [4, 4, 0, 0] },
+      barMaxWidth: 30,
+      barGap: '20%',
+      data: items.value.map((row) => row.scan_ms)
+    },
+    {
+      type: 'bar',
+      name: '倒排检索',
+      color: CHART_COLORS.index,
+      itemStyle: { color: CHART_COLORS.index, borderRadius: [4, 4, 0, 0] },
+      barMaxWidth: 30,
+      barGap: '20%',
+      data: items.value.map((row) => row.index_ms)
+    }
+  ]
+}));
+const speedChart = computed(() => ({
+  ...axes.value,
+  color: [CHART_COLORS.speedup],
+  yAxis: createYAxis('倍数'),
+  series: [
+    {
+      type: 'bar',
+      name: '加速比',
+      color: CHART_COLORS.speedup,
+      itemStyle: { color: CHART_COLORS.speedup, borderRadius: [4, 4, 0, 0] },
+      barMaxWidth: 36,
+      data: items.value.map((row) => row.speedup)
+    }
+  ]
+}));
 
 const allConsistent = computed(
   () => items.value.length > 0 && items.value.every((row) => row.same_ids === true)
@@ -253,6 +341,8 @@ defineExpose({ handleRun });
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ps-benchmark__header {
@@ -276,7 +366,7 @@ defineExpose({ handleRun });
 }
 .ps-benchmark__method { color: var(--ps-text-secondary); font-size: 14px; }
 .ps-benchmark__method summary { cursor: pointer; }
-.benchmark-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.benchmark-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; min-width: 0; }
 
 .ps-benchmark__error-msg {
   margin: 4px 0 0;
@@ -295,6 +385,7 @@ defineExpose({ handleRun });
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
 }
 
 .ps-benchmark__body.is-updating {
@@ -382,8 +473,11 @@ defineExpose({ handleRun });
   color: var(--ps-text-muted);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 820px) {
   .benchmark-charts { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 720px) {
   .ps-benchmark__summary {
     grid-template-columns: 1fr;
   }
